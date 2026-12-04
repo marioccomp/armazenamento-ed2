@@ -96,3 +96,291 @@ func TestUnknownCommandMentionsName(t *testing.T) {
 		t.Errorf("stderr deveria citar o subcomando: %q", stderr.String())
 	}
 }
+
+// runEngine executa `engine run` com os argumentos extras e devolve o exit
+// code e o stderr. stdout precisa ficar vazio: as respostas vão para o output.
+func runEngine(t *testing.T, dataDir, input, output string, extra ...string) (int, string) {
+	t.Helper()
+	args := append([]string{"run", "--data-dir", dataDir, "--input", input, "--output", output}, extra...)
+	var stdout, stderr bytes.Buffer
+	code := run(args, &stdout, &stderr)
+	if stdout.Len() != 0 {
+		t.Errorf("run não deve escrever em stdout: %q", stdout.String())
+	}
+	return code, stderr.String()
+}
+
+// writeFile grava content em dir/name e devolve o caminho.
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestRunSimpleWorkload(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados", "aninhado") // ainda não existe
+	input := writeFile(t, tmp, "in.jsonl", `{"id": 1, "op": "put", "key": 91, "value": "abc"}
+{"id": 2, "op": "get", "key": 91}
+{"id": 3, "op": "delete", "key": 91}
+{"id": 4, "op": "get", "key": 91}
+`)
+	output := filepath.Join(tmp, "out.jsonl")
+
+	code, stderr := runEngine(t, dataDir, input, output)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	want := `{"id":1,"status":"ok"}
+{"id":2,"status":"ok","value":"abc"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"not_found"}
+`
+	if got := readFile(t, output); got != want {
+		t.Errorf("output =\n%s\nesperado\n%s", got, want)
+	}
+	// run inicializou o diretório sozinho
+	if _, err := os.Stat(filepath.Join(dataDir, storage.LogFileName)); err != nil {
+		t.Errorf("data.log não foi criado: %v", err)
+	}
+}
+
+// Duas execuções seguidas no mesmo --data-dir, como os workloads públicos:
+// o segundo processo precisa enxergar o que o primeiro gravou.
+func TestRunTwoWorkloadsSameDataDir(t *testing.T) {
+	for _, mode := range []string{"", "batch", "always", "none"} {
+		name := mode
+		if name == "" {
+			name = "padrão"
+		}
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			dataDir := filepath.Join(tmp, "dados")
+			var extra []string
+			if mode != "" {
+				extra = []string{"--sync", mode}
+			}
+
+			in1 := writeFile(t, tmp, "w1.jsonl", `{"id":1,"op":"put","key":1,"value":"um"}
+{"id":2,"op":"put","key":2,"value":"dois"}
+{"id":3,"op":"put","key":3,"value":"três"}
+{"id":4,"op":"put","key":18446744073709551615,"value":""}
+{"id":5,"op":"put","key":2,"value":"dois de novo"}
+{"id":6,"op":"delete","key":3}
+`)
+			out1 := filepath.Join(tmp, "o1.jsonl")
+			if code, stderr := runEngine(t, dataDir, in1, out1, extra...); code != 0 {
+				t.Fatalf("workload 1: exit code = %d, stderr = %q", code, stderr)
+			}
+			if got := strings.Count(readFile(t, out1), `"status":"ok"`); got != 6 {
+				t.Errorf("workload 1: %d respostas ok, esperado 6:\n%s", got, readFile(t, out1))
+			}
+
+			in2 := writeFile(t, tmp, "w2.jsonl", `{"id":10,"op":"get","key":1}
+{"id":11,"op":"get","key":2}
+{"id":12,"op":"get","key":3}
+{"id":13,"op":"get","key":18446744073709551615}
+{"id":14,"op":"put","key":4,"value":"quatro"}
+`)
+			out2 := filepath.Join(tmp, "o2.jsonl")
+			if code, stderr := runEngine(t, dataDir, in2, out2, extra...); code != 0 {
+				t.Fatalf("workload 2: exit code = %d, stderr = %q", code, stderr)
+			}
+			want := `{"id":10,"status":"ok","value":"um"}
+{"id":11,"status":"ok","value":"dois de novo"}
+{"id":12,"status":"not_found"}
+{"id":13,"status":"ok","value":""}
+{"id":14,"status":"ok"}
+`
+			if got := readFile(t, out2); got != want {
+				t.Errorf("workload 2 =\n%s\nesperado\n%s", got, want)
+			}
+
+			// e o que o segundo gravou também persiste
+			e, err := storage.Open(dataDir, storage.Options{Logf: t.Logf})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			if v, ok, err := e.Get(4); err != nil || !ok || string(v) != "quatro" {
+				t.Errorf("Get(4) = %q, %v, %v", v, ok, err)
+			}
+			if e.Len() != 4 {
+				t.Errorf("Len = %d, esperado 4", e.Len())
+			}
+		})
+	}
+}
+
+// Respostas "error" fazem parte do workload processado: exit code 0.
+func TestRunErrorResponsesExitZero(t *testing.T) {
+	tmp := t.TempDir()
+	input := writeFile(t, tmp, "in.jsonl", `{"id":1,"op":"put","key":1,"value":"a"}
+isto não é json
+{"id":2,"op":"nope","key":1}
+{"id":3,"op":"get","key":-1}
+{"id":4,"op":"get","key":1}
+`)
+	output := filepath.Join(tmp, "out.jsonl")
+	code, stderr := runEngine(t, filepath.Join(tmp, "dados"), input, output)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSuffix(readFile(t, output), "\n"), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("%d respostas, esperado 5:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for i, wantStatus := range []string{"ok", "error", "error", "error", "ok"} {
+		var r struct{ Status string }
+		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
+			t.Fatalf("linha %d não é JSON: %v", i+1, err)
+		}
+		if r.Status != wantStatus {
+			t.Errorf("linha %d: status %q, esperado %q", i+1, r.Status, wantStatus)
+		}
+	}
+	if lines[4] != `{"id":4,"status":"ok","value":"a"}` {
+		t.Errorf("última resposta = %s", lines[4])
+	}
+}
+
+// Rodar de novo com o mesmo --output sobrescreve o arquivo (não acrescenta).
+func TestRunOverwritesOutput(t *testing.T) {
+	tmp := t.TempDir()
+	output := writeFile(t, tmp, "out.jsonl", "conteúdo antigo que precisa sumir\n")
+	input := writeFile(t, tmp, "in.jsonl", `{"id":1,"op":"get","key":7}`) // sem \n final
+	if code, stderr := runEngine(t, filepath.Join(tmp, "dados"), input, output); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if got, want := readFile(t, output), "{\"id\":1,\"status\":\"not_found\"}\n"; got != want {
+		t.Errorf("output = %q, esperado %q", got, want)
+	}
+}
+
+func TestRunEmptyInput(t *testing.T) {
+	tmp := t.TempDir()
+	input := writeFile(t, tmp, "in.jsonl", "")
+	output := filepath.Join(tmp, "out.jsonl")
+	if code, stderr := runEngine(t, filepath.Join(tmp, "dados"), input, output); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if got := readFile(t, output); got != "" {
+		t.Errorf("output = %q, esperado vazio", got)
+	}
+}
+
+// Input inexistente é erro fatal e não cria nada no disco.
+func TestRunMissingInput(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	output := filepath.Join(tmp, "out.jsonl")
+	code, stderr := runEngine(t, dataDir, filepath.Join(tmp, "nao-existe.jsonl"), output)
+	if code == 0 {
+		t.Fatal("exit code = 0, esperado erro")
+	}
+	if !strings.Contains(stderr, "input") {
+		t.Errorf("stderr deveria explicar o erro: %q", stderr)
+	}
+	for _, p := range []string{dataDir, output} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s não deveria existir (err = %v)", p, err)
+		}
+	}
+}
+
+// Um data.log com cabeçalho inválido é erro fatal, e o arquivo fica intacto:
+// o run nunca reinicializa nem apaga dados.
+func TestRunCorruptHeaderKeepsData(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := writeFile(t, dataDir, storage.LogFileName, "isto não é um cabeçalho válido")
+	input := writeFile(t, tmp, "in.jsonl", `{"id":1,"op":"put","key":1,"value":"a"}`+"\n")
+
+	code, stderr := runEngine(t, dataDir, input, filepath.Join(tmp, "out.jsonl"))
+	if code == 0 {
+		t.Fatal("exit code = 0, esperado erro")
+	}
+	if !strings.Contains(stderr, "engine") {
+		t.Errorf("stderr deveria explicar o erro: %q", stderr)
+	}
+	if got := readFile(t, logPath); got != "isto não é um cabeçalho válido" {
+		t.Errorf("data.log foi alterado: %q", got)
+	}
+}
+
+// Output impossível de criar: erro fatal, e o engine é fechado mesmo assim
+// (o diretório continua utilizável por uma execução seguinte).
+func TestRunOutputNotCreatable(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	input := writeFile(t, tmp, "in.jsonl", `{"id":1,"op":"put","key":1,"value":"a"}`+"\n")
+
+	code, stderr := runEngine(t, dataDir, input, filepath.Join(tmp, "sem-pasta", "out.jsonl"))
+	if code == 0 {
+		t.Fatal("exit code = 0, esperado erro")
+	}
+	if !strings.Contains(stderr, "output") {
+		t.Errorf("stderr deveria explicar o erro: %q", stderr)
+	}
+
+	output := filepath.Join(tmp, "out.jsonl")
+	if code, stderr := runEngine(t, dataDir, input, output); code != 0 {
+		t.Fatalf("segunda execução: exit code = %d, stderr = %q", code, stderr)
+	}
+	if got := readFile(t, output); got != "{\"id\":1,\"status\":\"ok\"}\n" {
+		t.Errorf("output = %q", got)
+	}
+}
+
+// Erro de leitura no meio do Run (aqui, o input é um diretório): exit ≠ 0,
+// mensagem do protocolo em stderr, e engine e output fechados.
+func TestRunReadErrorIsFatal(t *testing.T) {
+	tmp := t.TempDir()
+	inputDir := filepath.Join(tmp, "input-e-pasta")
+	if err := os.Mkdir(inputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stderr := runEngine(t, filepath.Join(tmp, "dados"), inputDir, filepath.Join(tmp, "out.jsonl"))
+	if code == 0 {
+		t.Fatal("exit code = 0, esperado erro")
+	}
+	if !strings.Contains(stderr, "protocolo") && !strings.Contains(stderr, "input") {
+		t.Errorf("stderr deveria explicar o erro: %q", stderr)
+	}
+}
+
+func TestParseSyncMode(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    storage.SyncMode
+		wantErr bool
+	}{
+		{"always", storage.SyncAlways, false},
+		{"batch", storage.SyncAlways, false}, // até o group commit existir
+		{"none", storage.SyncNone, false},
+		{"", 0, true},
+		{"ALWAYS", 0, true},
+		{"xyz", 0, true},
+	}
+	for _, tt := range tests {
+		got, err := parseSyncMode(tt.in)
+		if (err != nil) != tt.wantErr || (!tt.wantErr && got != tt.want) {
+			t.Errorf("parseSyncMode(%q) = %v, %v", tt.in, got, err)
+		}
+	}
+}

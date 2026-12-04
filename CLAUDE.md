@@ -157,7 +157,33 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 - [x] Núcleo do storage pronto e testado (passos 1–4 da SPEC antiga)
 - [x] CLAUDE.md atualizado para a entrega única
 - [ ] Especificação formal JSONL, workload público e verificador no repositório (C)
-- [ ] `internal/protocol` + `engine run` (A)
+- [ ] `internal/protocol` + `engine run` (A) — na `main` desde 4/12; falta só a A5
+  - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
+    (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
+    (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
+  - [x] A2: `run.go` — `protocol.Run` (leitura com `ReadBytes`, aceita `\r\n` e última
+    linha sem `\n`, pula linhas em branco, flush em todo caminho de saída; erro de linha ou
+    `ErrValueTooLarge` vira resposta `error` e segue, erro de E/S para o `Run` com o número
+    da linha). Internamente usa as interfaces `store`/`verifier`, para os testes simularem falhas
+  - [x] A3: `engine run` em `cmd/engine/main.go` — abre o input primeiro (input inexistente
+    não cria nada), `Open` e, se `ErrNotInitialized`, `Init` + `Open` (nunca apaga dados);
+    `os.Create` no output; engine e output sempre fechados, erros juntados com `errors.Join`.
+    `--sync`: `always`/`batch` → `SyncAlways` (batch ainda não existe), `none` → `SyncNone`;
+    padrão `batch` até a ADR-005. Exit 0 com respostas `error`; ≠0 só em erro fatal
+  - [x] A4: `roundtrip_test.go` — put/get pelo `Run` com Unicode, emoji, CJK, controles,
+    `\u0000`, `<>&`, U+2028, escrito de três jeitos (Go, ASCII estilo `json.dumps`, UTF-8 cru),
+    500 strings aleatórias, valores de 8 MiB e 3 MiB (com reabertura) e ordem dos campos.
+    **Decisão:** linha com bytes UTF-8 inválidos e `value` com surrogate `\uD800–\uDFFF` sem par
+    viram resposta `error` (nada é gravado), em vez da troca silenciosa por U+FFFD do Go;
+    pares de surrogates são aceitos. Detalhes em `decode.go`
+  - [x] A6 adiantada: ADR-006 (protocolo) e ADR-007 (UTF-8) em `docs/DECISIONS.md`;
+    ADR-004/005 seguem reservadas para a Pessoa B
+  - [x] **Merge da `protocolo` na `main` em 4/12** (adiantado para B e C já testarem com o
+    `engine run` real). A `protocolo` continua aberta para a A5; novo merge no final
+  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C)
+- ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
+  Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
+  `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)
 - [ ] `tests/` + `tests/run_tests.sh` (C)
