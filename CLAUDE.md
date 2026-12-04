@@ -157,7 +157,7 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 - [x] Núcleo do storage pronto e testado (passos 1–4 da SPEC antiga)
 - [x] CLAUDE.md atualizado para a entrega única
 - [ ] Especificação formal JSONL, workload público e verificador no repositório (C)
-- [ ] `internal/protocol` + `engine run` (A) — branch `protocolo`
+- [ ] `internal/protocol` + `engine run` (A) — na `main` desde 4/12; falta só a A5
   - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
     (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
     (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
@@ -178,7 +178,9 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     pares de surrogates são aceitos. Detalhes em `decode.go`
   - [x] A6 adiantada: ADR-006 (protocolo) e ADR-007 (UTF-8) em `docs/DECISIONS.md`;
     ADR-004/005 seguem reservadas para a Pessoa B
-  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C) · A6 merge na `main`
+  - [x] **Merge da `protocolo` na `main` em 4/12** (adiantado para B e C já testarem com o
+    `engine run` real). A `protocolo` continua aberta para a A5; novo merge no final
+  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C)
 - ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
   Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
   `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
