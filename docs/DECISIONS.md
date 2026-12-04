@@ -108,7 +108,7 @@ foca em correção e persistência, não em desempenho.
   erradas.
 - VERIFY passa a existir em dois lugares com o mesmo relatório:
   `Engine.Verify()` (engine aberto, op `verify` do JSONL) e
-  `storage.VerifyDir()` (subcomando `engine verify`). Ver ADR-006.
+  `storage.VerifyDir()` (subcomando `engine verify`). Ver ADR-008.
 - Valores nunca ficam em RAM: só o índice `chave → (offset, tamanho)`.
 
 **Alternativas.** Implementar SCAN com um índice ordenado e compactação
@@ -174,7 +174,91 @@ corrente, que nunca foram confirmadas para fora.
 
 ---
 
-## ADR-006 — VERIFY
+## ADR-006 — Protocolo JSONL: leitura, decodificação e erros por linha
+
+> Numeração: ADR-004 e ADR-005 ficam reservadas para a Pessoa B (escopo da entrega
+> única e fsync).
+
+**Contexto.** 40% da nota vem de PUT/GET/DELETE corretos pelo JSONL. A entrada
+pode ter linhas enormes (valores de vários MB), chaves até 2^64−1, linhas
+malformadas no meio do workload e `id` de tipo inesperado. O formato exato de
+algumas respostas (erro, `delete` de inexistente, `verify`) ainda não foi
+confirmado pela especificação formal.
+
+**Decisão.**
+- **Leitura** com `bufio.Reader` + `ReadBytes('\n')`, que não tem limite de
+  tamanho de linha (o `bufio.Scanner` padrão para em 64 KiB). Aceita `\r\n`, a
+  última linha sem `\n` e ignora linhas só com espaço em branco.
+- **Decodificação em duas fases**: primeiro só o `id` (cru, `json.RawMessage`);
+  depois `op`, `key` e `value`, também crus e validados à mão. Assim um erro em
+  qualquer campo já sai com o `id` da linha, e as mensagens são nossas, não as
+  do `encoding/json`.
+- **Chave** convertida com `strconv.ParseUint` direto sobre o texto do JSON:
+  nunca passa por `float64`. Negativa, fracionária, com expoente, string ou acima
+  de 2^64−1 → erro.
+- **`id` ecoado exatamente como veio** (número grande, string). Quando é
+  ilegível (JSON inválido, linha que não é objeto, `id` ausente), sai `"id":null`.
+- **Dois tipos de erro.** Erro da linha (JSON inválido, op desconhecida, campo
+  ausente, chave inválida, valor acima de 64 MiB) vira resposta `error` e o
+  workload segue, sem alterar o estado. Erro de E/S (engine, leitura do input,
+  escrita do output) interrompe o `Run`, que antes descarrega as respostas já
+  geradas; a CLI sai com código 1.
+- **Saída** com structs na ordem `id, status, value, message`, `omitempty`,
+  `value *string` (o `""` precisa aparecer no get) e `SetEscapeHTML(false)`,
+  sobre um `bufio.Writer` com `Flush` em todo caminho de saída.
+- Todas as escolhas de formato ficam em `internal/protocol/format.go`. O guia da
+  disciplina confirmou o erro como `{"id":N,"status":"error","message":"..."}`
+  (SPEC §12); `delete` de chave inexistente (`not_found`) e `id` ilegível (`null`)
+  continuam sendo escolhas nossas.
+- **`engine run`** abre o input primeiro (input inexistente não cria nada), faz
+  `Open` e, se o diretório não estiver inicializado, `Init` + `Open` (nunca
+  apaga dados), e sempre fecha engine e output, juntando os erros. Exit 0 mesmo
+  com respostas `error`.
+
+**Alternativas.** `bufio.Scanner` com buffer grande (exige escolher um teto);
+decodificar numa struct com `Key uint64` (mensagens de erro do `encoding/json`
+e perda do `id` quando outro campo falha); `map[string]any` na saída (ordem
+aleatória e mais lento); derrubar o programa na primeira linha ruim.
+
+**Consequências.** Uma linha ruim custa só a própria resposta. O `id` raramente
+se perde. Cada valor é copiado algumas vezes na decodificação (linha, campo cru,
+string, bytes), então o pico de memória por linha é de algumas vezes o tamanho
+do valor — aceitável com o limite de 64 MiB. Trocar um formato de resposta
+quando a especificação chegar é mudança em um arquivo só.
+
+---
+
+## ADR-007 — UTF-8 inválido e surrogates sem par no protocolo
+
+**Contexto.** O `value` é guardado como os bytes UTF-8 da string recebida,
+exatamente como recebidos (SPEC §4.3), e o get precisa devolver o mesmo valor.
+O `encoding/json` do Go aceita bytes que não são UTF-8 válido e escapes de
+surrogate UTF-16 sem par (`\ud800` sozinho), trocando o trecho por U+FFFD sem
+avisar. Resultado: o put respondia `ok` e o get devolvia outro valor. Achamos
+também que um `id` com bytes inválidos era ecoado cru, deixando a saída inválida.
+
+**Decisão.**
+- Linha com qualquer byte que não seja UTF-8 válido → resposta `error`
+  ("linha contém bytes que não são UTF-8 válido"). JSON precisa ser UTF-8
+  (RFC 8259 §8.1). O `id` é ecoado se ele próprio for UTF-8 válido; senão, `null`.
+- `value` com surrogate `\uD800–\uDFFF` sem par → resposta `error` citando o
+  escape. Esse texto não tem representação em UTF-8.
+- Em ambos os casos nada é gravado e o workload segue. Pares válidos
+  (`\ud83d\ude00`, como o `json.dumps` do Python escreve emojis) são aceitos.
+
+**Alternativas.** Aceitar e trocar por U+FFFD (padrão do Go): o put não falha,
+mas o valor muda em silêncio. Guardar em WTF-8 e escrever a saída com um
+codificador próprio, para devolver até surrogates isolados: fiel em todos os
+casos, porém mais código para um caso raro.
+
+**Consequências.** Nunca respondemos `ok` para um valor que não conseguimos
+devolver igual. Se o verificador esperar `ok` para surrogates isolados, a troca
+é localizada em `decode.go`. Coberto por testes de tabela e por testes de ida e
+volta com 21 valores difíceis escritos de três formas e 500 strings aleatórias.
+
+---
+
+## ADR-008 — VERIFY
 
 **Contexto.** O enunciado pede uma operação que "verifica a integridade
 básica dos arquivos persistentes", tanto no protocolo quanto em

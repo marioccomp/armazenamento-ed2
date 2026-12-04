@@ -200,7 +200,7 @@ buffer nunca segura valores grandes em RAM.
 
 ### `verify` (somente leitura)
 
-Mesma varredura, sem modificar nada (nunca trunca). Ver ADR-006. Duas entradas, mesmo relatório:
+Mesma varredura, sem modificar nada (nunca trunca). Ver ADR-008. Duas entradas, mesmo relatório:
 
 - `storage.VerifyDir(dir)`: abre `data.log` somente para leitura. Usado por `engine verify`, que
   imprime o relatório indentado no stdout e sai com 0 se `ok`, 1 se não (erro de E/S ou diretório

@@ -14,8 +14,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 
+	"github.com/ed2-ufrrj/ed2-engine/internal/protocol"
 	"github.com/ed2-ufrrj/ed2-engine/internal/storage"
 )
 
@@ -91,6 +93,7 @@ func cmdRun(args []string, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	input := fs.String("input", "", "arquivo de workload JSONL")
 	output := fs.String("output", "", "arquivo de respostas JSONL")
+	// TODO(ADR-005): o padrão de --sync segue o que a Pessoa B registrar.
 	syncMode := fs.String("sync", "batch", "política de fsync: batch|always|none")
 	batchSize := fs.Int("batch-size", 1024, "operações por group commit (--sync batch)")
 	if err := fs.Parse(args); err != nil {
@@ -99,15 +102,83 @@ func cmdRun(args []string, stderr io.Writer) error {
 	if *dataDir == "" || *input == "" || *output == "" {
 		return errors.New("--data-dir, --input e --output são obrigatórios")
 	}
-	switch *syncMode {
-	case "batch", "always", "none":
-	default:
-		return fmt.Errorf("--sync inválido %q (use batch, always ou none)", *syncMode)
+	mode, err := parseSyncMode(*syncMode)
+	if err != nil {
+		return err
 	}
 	if *batchSize <= 0 {
 		return fmt.Errorf("--batch-size deve ser > 0, recebido %d", *batchSize)
 	}
-	return errNotImplemented
+	opts := storage.Options{
+		Sync: mode,
+		Logf: log.New(stderr, "storage: ", 0).Printf,
+	}
+	return runWorkload(*dataDir, *input, *output, opts)
+}
+
+// parseSyncMode traduz a flag --sync para o storage. O modo batch (group
+// commit) ainda não existe no storage; até lá ele usa SyncAlways, que é o
+// mais seguro. A flag continua aceita para não mudar a interface da CLI.
+func parseSyncMode(s string) (storage.SyncMode, error) {
+	switch s {
+	case "always", "batch":
+		return storage.SyncAlways, nil
+	case "none":
+		return storage.SyncNone, nil
+	}
+	return 0, fmt.Errorf("--sync inválido %q (use batch, always ou none)", s)
+}
+
+// runWorkload abre (ou inicializa) o engine em dataDir, processa o workload de
+// inputPath e grava as respostas em outputPath.
+//
+// A ordem importa: o input é aberto primeiro, para que um input inexistente
+// não crie nada no disco. O engine e o output são sempre fechados, mesmo
+// quando o protocol.Run falha, e todos os erros são devolvidos juntos. É o
+// Close do engine que dá o fsync final, então os dados respondidos como "ok"
+// só estão garantidos no disco depois dele.
+func runWorkload(dataDir, inputPath, outputPath string, opts storage.Options) (err error) {
+	in, err := os.Open(inputPath)
+	if err != nil {
+		return fmt.Errorf("abrindo input: %w", err)
+	}
+	defer in.Close() // só leitura: o erro do Close não importa
+
+	e, err := openOrInit(dataDir, opts)
+	if err != nil {
+		return fmt.Errorf("abrindo engine em %s: %w", dataDir, err)
+	}
+	defer func() {
+		if cerr := e.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("fechando engine: %w", cerr))
+		}
+	}()
+
+	out, err := os.Create(outputPath)
+	if err != nil {
+		return fmt.Errorf("criando output: %w", err)
+	}
+	defer func() {
+		if cerr := out.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("fechando output: %w", cerr))
+		}
+	}()
+
+	return protocol.Run(e, in, out)
+}
+
+// openOrInit abre o engine e, se o diretório ainda não foi inicializado,
+// chama storage.Init e abre de novo. Init nunca apaga dados: se já existe um
+// data.log (válido ou não), ele não é recriado.
+func openOrInit(dir string, opts storage.Options) (*storage.Engine, error) {
+	e, err := storage.Open(dir, opts)
+	if !errors.Is(err, storage.ErrNotInitialized) {
+		return e, err
+	}
+	if err := storage.Init(dir); err != nil {
+		return nil, err
+	}
+	return storage.Open(dir, opts)
 }
 
 // errVerifyFailed: o relatório já foi impresso em stdout com "ok": false;
