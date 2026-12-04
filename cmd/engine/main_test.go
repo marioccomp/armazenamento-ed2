@@ -96,3 +96,82 @@ func TestUnknownCommandMentionsName(t *testing.T) {
 		t.Errorf("stderr deveria citar o subcomando: %q", stderr.String())
 	}
 }
+
+// initWithData cria um diretório com alguns registros via storage.
+func initWithData(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := storage.Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	e, err := storage.Open(dir, storage.Options{Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := uint64(1); k <= 3; k++ {
+		if err := e.Put(k, []byte("valor <&>")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.Delete(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestVerify(t *testing.T) {
+	dir := initWithData(t)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
+	}
+	var got storage.VerifyReport
+	dec := json.NewDecoder(&stdout)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("saída não é JSON válido: %v", err)
+	}
+	if !got.OK || got.Records != 4 || got.LiveKeys != 2 || got.TailGarbageBytes != 0 {
+		t.Fatalf("relatório inesperado: %+v", got)
+	}
+
+	// lixo no fim: exit 1, relatório com "ok": false, arquivo intacto
+	path := filepath.Join(dir, storage.LogFileName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write([]byte{1, 2, 3})
+	f.Close()
+	before, _ := os.ReadFile(path)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"verify", "--data-dir", dir}, &stdout, &stderr); code != 1 {
+		t.Fatalf("lixo no fim: exit code = %d, esperado 1", code)
+	}
+	got = storage.VerifyReport{}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("saída não é JSON válido: %v (%q)", err, stdout.String())
+	}
+	if got.OK || got.TailGarbageBytes != 3 || got.Error == "" {
+		t.Fatalf("relatório inesperado: %+v", got)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("verify alterou o data.log")
+	}
+}
+
+func TestVerifyNotInitialized(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", t.TempDir()}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit code = %d, esperado 1", code)
+	}
+	if stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("erro deveria ir só para stderr: stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}

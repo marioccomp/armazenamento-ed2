@@ -47,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "run":
 		err = cmdRun(args[1:], stderr)
 	case "verify":
-		err = cmdVerify(args[1:], stderr)
+		err = cmdVerify(args[1:], stdout, stderr)
 	case "describe":
 		err = cmdDescribe(stdout)
 	case "-h", "--help", "help":
@@ -110,7 +110,13 @@ func cmdRun(args []string, stderr io.Writer) error {
 	return errNotImplemented
 }
 
-func cmdVerify(args []string, stderr io.Writer) error {
+// errVerifyFailed: o relatório já foi impresso em stdout com "ok": false;
+// run só precisa devolver exit 1.
+var errVerifyFailed = errors.New("log com problemas de integridade (ver relatório em stdout)")
+
+// cmdVerify verifica o data.log sem modificá-lo (docs/SPEC.md §7) e imprime
+// o relatório em JSON no stdout. Exit 0 se íntegro, 1 caso contrário.
+func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("verify", stderr)
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	if err := fs.Parse(args); err != nil {
@@ -119,7 +125,20 @@ func cmdVerify(args []string, stderr io.Writer) error {
 	if *dataDir == "" {
 		return errors.New("--data-dir é obrigatório")
 	}
-	return errNotImplemented
+	report, err := storage.VerifyDir(*dataDir)
+	if err != nil {
+		return err // E/S ou diretório não inicializado: só stderr
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		return err
+	}
+	if !report.OK {
+		return errVerifyFailed
+	}
+	return nil
 }
 
 // description é a saída de `engine describe` (docs/SPEC.md §8).
