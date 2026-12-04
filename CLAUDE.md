@@ -161,7 +161,11 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
     (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
     (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
-  - [ ] A2 `protocol.Run` · A3 `engine run` · A4 ida e volta · A5 spec formal + Verify real · A6 merge
+  - [x] A2: `run.go` — `protocol.Run` (leitura com `ReadBytes`, aceita `\r\n` e última
+    linha sem `\n`, pula linhas em branco, flush em todo caminho de saída; erro de linha ou
+    `ErrValueTooLarge` vira resposta `error` e segue, erro de E/S para o `Run` com o número
+    da linha). Internamente usa as interfaces `store`/`verifier`, para os testes simularem falhas
+  - [ ] A3 `engine run` · A4 ida e volta · A5 spec formal + Verify real · A6 merge
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)
 - [ ] `tests/` + `tests/run_tests.sh` (C)
