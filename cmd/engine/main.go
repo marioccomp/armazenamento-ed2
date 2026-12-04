@@ -28,9 +28,6 @@ const usage = `uso:
   engine describe
 `
 
-// errNotImplemented marca subcomandos ainda não implementados no checklist.
-var errNotImplemented = errors.New("ainda não implementado")
-
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -49,7 +46,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "run":
 		err = cmdRun(args[1:], stderr)
 	case "verify":
-		err = cmdVerify(args[1:], stderr)
+		err = cmdVerify(args[1:], stdout, stderr)
 	case "describe":
 		err = cmdDescribe(stdout)
 	case "-h", "--help", "help":
@@ -181,7 +178,13 @@ func openOrInit(dir string, opts storage.Options) (*storage.Engine, error) {
 	return storage.Open(dir, opts)
 }
 
-func cmdVerify(args []string, stderr io.Writer) error {
+// errVerifyFailed: o relatório já foi impresso em stdout com "ok": false;
+// run só precisa devolver exit 1.
+var errVerifyFailed = errors.New("log com problemas de integridade (ver relatório em stdout)")
+
+// cmdVerify verifica o data.log sem modificá-lo (docs/SPEC.md §7) e imprime
+// o relatório em JSON no stdout. Exit 0 se íntegro, 1 caso contrário.
+func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("verify", stderr)
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	if err := fs.Parse(args); err != nil {
@@ -190,7 +193,20 @@ func cmdVerify(args []string, stderr io.Writer) error {
 	if *dataDir == "" {
 		return errors.New("--data-dir é obrigatório")
 	}
-	return errNotImplemented
+	report, err := storage.VerifyDir(*dataDir)
+	if err != nil {
+		return err // E/S ou diretório não inicializado: só stderr
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		return err
+	}
+	if !report.OK {
+		return errVerifyFailed
+	}
+	return nil
 }
 
 // description é a saída de `engine describe` (docs/SPEC.md §8).
@@ -212,9 +228,9 @@ var engineDescription = description{
 	Delivery:     1,
 	Language:     "go",
 	Architecture: "append-only log + in-memory hash index (Bitcask-style)",
-	Durability:   "group commit (fsync per batch)",
+	Durability:   "fsync per write before each response",
 	Integrity:    "CRC32-C per record",
-	Operations:   []string{"put", "get", "delete"},
+	Operations:   []string{"put", "get", "delete", "verify"},
 }
 
 func cmdDescribe(stdout io.Writer) error {

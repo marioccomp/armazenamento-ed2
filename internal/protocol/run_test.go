@@ -321,6 +321,12 @@ type fakeVerifier struct {
 
 func (f fakeVerifier) Verify() (VerifyReport, error) { return f.report, f.err }
 
+// stubVerifier sempre responde que o log está íntegro, para os testes que não
+// tratam de verify.
+type stubVerifier struct{}
+
+func (stubVerifier) Verify() (VerifyReport, error) { return VerifyReport{OK: true}, nil }
+
 // Valor grande demais é erro da operação: responde error e segue.
 func TestRunValueTooLargeContinues(t *testing.T) {
 	s := &fakeStore{putErr: record.ErrValueTooLarge}
@@ -420,7 +426,7 @@ func TestRunClosedEngine(t *testing.T) {
 // Verify que encontra problema responde error e segue.
 func TestRunVerifyReportsCorruption(t *testing.T) {
 	var out bytes.Buffer
-	v := fakeVerifier{report: VerifyReport{OK: false, Err: "CRC divergente no offset 32"}}
+	v := fakeVerifier{report: VerifyReport{OK: false, Error: "CRC divergente no offset 32"}}
 	input := lines(`{"id":1,"op":"verify"}`, `{"id":2,"op":"get","key":1}`)
 	if err := run(&fakeStore{}, v, strings.NewReader(input), &out); err != nil {
 		t.Fatalf("run: %v", err)

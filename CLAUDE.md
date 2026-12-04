@@ -73,7 +73,7 @@ Cada pessoa é dona de uma frente com fronteira clara no código. Uma branch por
   (Unicode, `\n`, `\"`, `""`, valores de vários MB, chaves `0` e `18446744073709551615`).
 - **Pessoa B — storage:** `Engine.Verify()`, `storage.VerifyDir(dir)` + `cmdVerify`,
   política de fsync, oracle + teste diferencial, teste de memória com valores grandes,
-  ADR-004 (escopo da entrega única) e ADR-005 (fsync).
+  ADR-004 (escopo da entrega única), ADR-005 (fsync) e ADR-008 (VERIFY).
 - **Pessoa C — integração e entrega:** ler a especificação formal JSONL, o workload público
   e o verificador e anotar em `docs/SPEC.md` §12; `run.sh`; binário Linux estático no zip;
   `.gitattributes` (`*.sh text eol=lf`) + `chmod +x run.sh`; `tests/`; README; montar
@@ -91,22 +91,24 @@ func (e *Engine) Close() error
 
 // internal/storage (Pessoa B) — novo
 type VerifyReport struct {
-    OK               bool
-    Records          int
-    LiveKeys         int
-    ValidBytes       int64
-    FileBytes        int64
-    TailGarbageBytes int64
-    Err              string
+    OK               bool   `json:"ok"`
+    Records          int    `json:"records"`
+    LiveKeys         int    `json:"live_keys"`
+    ValidBytes       int64  `json:"valid_bytes"`
+    FileBytes        int64  `json:"file_bytes"`
+    TailGarbageBytes int64  `json:"tail_garbage_bytes"`
+    Error            string `json:"error,omitempty"` // motivo quando OK é false
 }
 func (e *Engine) Verify() (VerifyReport, error) // engine já aberto (op verify no JSONL)
 func VerifyDir(dir string) (VerifyReport, error) // somente leitura (engine verify)
+func (e *Engine) Sync() error                    // só faz algo em SyncBatch (ADR-005)
 
 // internal/protocol (Pessoa A) — novo
 func Run(e *storage.Engine, in io.Reader, out io.Writer) error
 ```
 
-Enquanto o `Verify` real não fica pronto, o protocolo usa um stub que devolve `OK: true`.
+O `error` de `Verify`/`VerifyDir` é só falha de E/S; corrupção vem em `OK = false` + `Error`.
+O protocolo usa `protocol.VerifyReport = storage.VerifyReport` e passa o próprio engine como verifier.
 
 ## Regras inegociáveis
 
@@ -180,12 +182,13 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     ADR-004/005 seguem reservadas para a Pessoa B
   - [x] **Merge da `protocolo` na `main` em 4/12** (adiantado para B e C já testarem com o
     `engine run` real). A `protocolo` continua aberta para a A5; novo merge no final
-  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C)
-- ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
-  Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
-  `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
-- [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
+  - [ ] A5 spec formal + Verify real — o Verify real foi ligado pela Pessoa B na `storage-verify`
+- [x] Fsync (B, ADR-005): o `engine run` fica em `SyncAlways` (Linux, 50 mil ops ≈ 15 s, medido
+  na A3). O storage tem `SyncBatch` + `Engine.Sync()`, testado, mas só pode ser ligado no `run`
+  quando o protocolo chamar `Sync()` antes de escrever as respostas no output
+- [x] `Engine.Verify` / `VerifyDir` / `engine verify` (B, ADR-008), `internal/oracle` + teste
+  diferencial e teste de valores grandes (200 MiB de dados, heap ~2 MiB) — branch `storage-verify`
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)
 - [ ] `tests/` + `tests/run_tests.sh` (C)
-- [ ] README, ADR-004/005, relatório (todos)
+- [ ] README, relatório (todos); ADR-004/005/008 prontas (B)
 - Obs.: `go test -race` não roda na máquina Windows do grupo (MinGW 32-bit no PATH); rodar no WSL/Linux.

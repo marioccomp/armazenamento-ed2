@@ -384,7 +384,7 @@ func TestRunFieldOrder(t *testing.T) {
 	e := openEngine(t, t.TempDir())
 	defer e.Close()
 	var out bytes.Buffer
-	v := fakeVerifier{report: VerifyReport{Err: "CRC divergente"}}
+	v := fakeVerifier{report: VerifyReport{Error: "CRC divergente"}}
 	if err := run(e, v, strings.NewReader(input), &out); err != nil {
 		t.Fatalf("run: %v", err)
 	}

@@ -23,9 +23,15 @@ func openTemp(t *testing.T) (*Engine, string) {
 	return e, dir
 }
 
+// testOpts são as opções usadas por openTemp/mustOpen. O padrão é
+// SyncAlways; TestSuiteSyncBatch troca temporariamente para SyncBatch.
+var testOpts = Options{}
+
 func mustOpen(t *testing.T, dir string) *Engine {
 	t.Helper()
-	e, err := Open(dir, Options{Logf: t.Logf})
+	opts := testOpts
+	opts.Logf = t.Logf
+	e, err := Open(dir, opts)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -236,10 +242,10 @@ func TestReopenPreservesState(t *testing.T) {
 	if err := e.Put(50, []byte("novo")); err != nil {
 		t.Fatal(err)
 	}
-	size := fileSize(t, dir)
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
+	size := fileSize(t, dir)
 
 	e2 := mustOpen(t, dir)
 	if fileSize(t, dir) != size {
