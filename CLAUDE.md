@@ -157,7 +157,11 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 - [x] Núcleo do storage pronto e testado (passos 1–4 da SPEC antiga)
 - [x] CLAUDE.md atualizado para a entrega única
 - [ ] Especificação formal JSONL, workload público e verificador no repositório (C)
-- [ ] `internal/protocol` + `engine run` (A)
+- [ ] `internal/protocol` + `engine run` (A) — branch `protocolo`
+  - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
+    (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
+    (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
+  - [ ] A2 `protocol.Run` · A3 `engine run` · A4 ida e volta · A5 spec formal + Verify real · A6 merge
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)
 - [ ] `tests/` + `tests/run_tests.sh` (C)
