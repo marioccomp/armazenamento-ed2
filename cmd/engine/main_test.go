@@ -176,6 +176,53 @@ func TestVerifyNotInitialized(t *testing.T) {
 	}
 }
 
+// A op verify do JSONL usa o Engine.Verify real: ok com log vazio, depois de
+// sobrescritas e remoções e depois de reabrir, e o engine verify concorda.
+func TestRunVerifyOp(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	in1 := writeFile(t, tmp, "in1.jsonl", `{"id":1,"op":"verify"}
+{"id":2,"op":"put","key":1,"value":"a"}
+{"id":3,"op":"put","key":1,"value":"b"}
+{"id":4,"op":"delete","key":1}
+{"id":5,"op":"put","key":2,"value":"c"}
+{"id":6,"op":"verify"}
+`)
+	in2 := writeFile(t, tmp, "in2.jsonl", `{"id":7,"op":"verify"}
+{"id":8,"op":"get","key":2}
+`)
+	out := filepath.Join(tmp, "out.jsonl")
+
+	if code, stderr := runEngine(t, dataDir, in1, out); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	want1 := `{"id":1,"status":"ok"}
+{"id":2,"status":"ok"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok"}
+{"id":5,"status":"ok"}
+{"id":6,"status":"ok"}
+`
+	if got := readFile(t, out); got != want1 {
+		t.Fatalf("primeira execução:\n got:\n%s\nwant:\n%s", got, want1)
+	}
+
+	if code, stderr := runEngine(t, dataDir, in2, out); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	want2 := `{"id":7,"status":"ok"}
+{"id":8,"status":"ok","value":"c"}
+`
+	if got := readFile(t, out); got != want2 {
+		t.Fatalf("depois de reiniciar:\n got:\n%s\nwant:\n%s", got, want2)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", dataDir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("engine verify: exit code = %d, stdout = %q", code, stdout.String())
+	}
+}
+
 // runEngine executa `engine run` com os argumentos extras e devolve o exit
 // code e o stderr. stdout precisa ficar vazio: as respostas vão para o output.
 func runEngine(t *testing.T, dataDir, input, output string, extra ...string) (int, string) {

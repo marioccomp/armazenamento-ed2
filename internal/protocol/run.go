@@ -35,9 +35,7 @@ type store interface {
 // Run não fecha o engine: quem abriu (cmd/engine) chama Close, e é o Close
 // que garante o fsync final.
 func Run(e *storage.Engine, in io.Reader, out io.Writer) error {
-	// TODO(A5): trocar o stub pelo Engine.Verify real (passar e no lugar de
-	// stubVerifier{}) quando a branch storage chegar na main.
-	return run(e, stubVerifier{}, in, out)
+	return run(e, e, in, out)
 }
 
 // run é o Run com as dependências como interfaces, para os testes.

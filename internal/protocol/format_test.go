@@ -37,7 +37,7 @@ func TestResponseFormat(t *testing.T) {
 		{"id string", okResp(json.RawMessage(`"x<1>"`)), `{"id":"x<1>","status":"ok"}`},
 		{"id grande", okResp(json.RawMessage("18446744073709551616")), `{"id":18446744073709551616,"status":"ok"}`},
 		{"verify ok", verifyResp(id, VerifyReport{OK: true}), `{"id":7,"status":"ok"}`},
-		{"verify falhou", verifyResp(id, VerifyReport{Err: "CRC divergente"}), `{"id":7,"status":"error","message":"CRC divergente"}`},
+		{"verify falhou", verifyResp(id, VerifyReport{Error: "CRC divergente"}), `{"id":7,"status":"error","message":"CRC divergente"}`},
 		{"verify falhou sem mensagem", verifyResp(id, VerifyReport{}), `{"id":7,"status":"error","message":"verificação falhou"}`},
 	}
 	for _, tt := range tests {
@@ -58,13 +58,5 @@ func TestValueRespCopies(t *testing.T) {
 	b[0] = 'X'
 	if *r.Value != "abc" {
 		t.Fatalf("value = %q, esperado abc", *r.Value)
-	}
-}
-
-func TestStubVerifier(t *testing.T) {
-	var v verifier = stubVerifier{}
-	r, err := v.Verify()
-	if err != nil || !r.OK {
-		t.Fatalf("stub: %+v, %v; esperado OK sem erro", r, err)
 	}
 }

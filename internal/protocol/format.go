@@ -92,7 +92,7 @@ func verifyResp(id json.RawMessage, r VerifyReport) Response {
 	if r.OK {
 		return okResp(id)
 	}
-	msg := r.Err
+	msg := r.Error
 	if msg == "" {
 		msg = "verificação falhou"
 	}
