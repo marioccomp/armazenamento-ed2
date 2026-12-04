@@ -25,12 +25,17 @@ type VerifyReport struct {
 // Verify confere a integridade do log de um engine já aberto e a
 // consistência do índice em memória com o log: a varredura precisa terminar
 // exatamente em e.end, e cada chave do índice precisa apontar para o mesmo
-// offset e tamanho que o último PUT dela no log. Não altera nada.
+// offset e tamanho que o último PUT dela no log. Não altera o log nem o
+// índice; em SyncBatch, descarrega o buffer de escrita (sem fsync) antes de
+// ler, por isso usa o Lock exclusivo.
 func (e *Engine) Verify() (VerifyReport, error) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.closed {
 		return VerifyReport{}, ErrClosed
+	}
+	if err := e.flush(); err != nil {
+		return VerifyReport{}, err
 	}
 
 	info, err := e.f.Stat()
