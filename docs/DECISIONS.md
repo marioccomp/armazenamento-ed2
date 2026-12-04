@@ -156,7 +156,7 @@ também que um `id` com bytes inválidos era ecoado cru, deixando a saída invá
 - `value` com surrogate `\uD800–\uDFFF` sem par → resposta `error` citando o
   escape. Esse texto não tem representação em UTF-8.
 - Em ambos os casos nada é gravado e o workload segue. Pares válidos
-  (`😀`, como o `json.dumps` do Python escreve emojis) são aceitos.
+  (`\ud83d\ude00`, como o `json.dumps` do Python escreve emojis) são aceitos.
 
 **Alternativas.** Aceitar e trocar por U+FFFD (padrão do Go): o put não falha,
 mas o valor muda em silêncio. Guardar em WTF-8 e escrever a saída com um
