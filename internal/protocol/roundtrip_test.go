@@ -122,10 +122,10 @@ func rawJSON(s string) string {
 
 // decodedResponse é uma linha de saída lida de volta.
 type decodedResponse struct {
-	ID     json.RawMessage `json:"id"`
-	Status string          `json:"status"`
-	Value  *string         `json:"value"`
-	Error  string          `json:"error"`
+	ID      json.RawMessage `json:"id"`
+	Status  string          `json:"status"`
+	Value   *string         `json:"value"`
+	Message string          `json:"message"`
 }
 
 // parseOutput confere que cada linha da saída é UTF-8 válido, um único objeto
@@ -337,11 +337,11 @@ func TestRunInvalidUTF8(t *testing.T) {
 	)
 	want := lines(
 		`{"id":1,"status":"ok"}`,
-		`{"id":2,"status":"error","error":"linha contém bytes que não são UTF-8 válido"}`,
-		`{"id":null,"status":"error","error":"linha contém bytes que não são UTF-8 válido"}`,
-		`{"id":3,"status":"error","error":"linha contém bytes que não são UTF-8 válido"}`,
-		`{"id":4,"status":"error","error":"campo value contém o escape \\ud800, um surrogate UTF-16 sem par, que não tem representação em UTF-8"}`,
-		`{"id":5,"status":"error","error":"campo value contém o escape \\udc00, um surrogate UTF-16 sem par, que não tem representação em UTF-8"}`,
+		`{"id":2,"status":"error","message":"linha contém bytes que não são UTF-8 válido"}`,
+		`{"id":null,"status":"error","message":"linha contém bytes que não são UTF-8 válido"}`,
+		`{"id":3,"status":"error","message":"linha contém bytes que não são UTF-8 válido"}`,
+		`{"id":4,"status":"error","message":"campo value contém o escape \\ud800, um surrogate UTF-16 sem par, que não tem representação em UTF-8"}`,
+		`{"id":5,"status":"error","message":"campo value contém o escape \\udc00, um surrogate UTF-16 sem par, que não tem representação em UTF-8"}`,
 		`{"id":6,"status":"ok","value":"bom"}`,
 		`{"id":7,"status":"ok"}`,
 		`{"id":8,"status":"ok","value":"� \\ud800 😀"}`,
@@ -353,7 +353,7 @@ func TestRunInvalidUTF8(t *testing.T) {
 	parseOutput(t, got) // e a saída continua UTF-8 válido
 }
 
-// A ordem dos campos é sempre id, status, value, error, em todo tipo de
+// A ordem dos campos é sempre id, status, value, message, em todo tipo de
 // resposta (o verificador pode comparar texto).
 func TestRunFieldOrder(t *testing.T) {
 	input := lines(
@@ -374,9 +374,9 @@ func TestRunFieldOrder(t *testing.T) {
 		{"id", "status"},
 		{"id", "status"},
 		{"id", "status"},
-		{"id", "status", "error"},
-		{"id", "status", "error"},
-		{"id", "status", "error"}, // verify falhou (fakeVerifier)
+		{"id", "status", "message"},
+		{"id", "status", "message"},
+		{"id", "status", "message"}, // verify falhou (fakeVerifier)
 		{"id", "status"},
 		{"id", "status", "value"},
 	}
