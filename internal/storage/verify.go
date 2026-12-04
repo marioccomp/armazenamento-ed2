@@ -23,9 +23,63 @@ type VerifyReport struct {
 }
 
 // Verify confere a integridade do log de um engine já aberto e a
-// consistência do índice em memória com o log.
+// consistência do índice em memória com o log: a varredura precisa terminar
+// exatamente em e.end, e cada chave do índice precisa apontar para o mesmo
+// offset e tamanho que o último PUT dela no log. Não altera nada.
 func (e *Engine) Verify() (VerifyReport, error) {
-	return VerifyReport{OK: true}, nil
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.closed {
+		return VerifyReport{}, ErrClosed
+	}
+
+	info, err := e.f.Stat()
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	size := info.Size()
+	if err := readFileHeader(e.f); err != nil {
+		if errors.Is(err, ErrBadHeader) {
+			return VerifyReport{FileBytes: size, Error: err.Error()}, nil
+		}
+		return VerifyReport{}, err
+	}
+
+	// Só até e.end: o que estiver além disso (ex.: escrita parcial depois de
+	// uma falha de E/S) não faz parte do estado do engine e aparece como lixo.
+	res, live, err := scanLive(e.f, min(size, e.end))
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	r := newReport(res, size, len(live))
+	if r.OK {
+		if msg := e.checkIndex(res, live); msg != "" {
+			r.OK, r.Error = false, msg
+		}
+	}
+	return r, nil
+}
+
+// checkIndex compara o índice em memória com as chaves vivas do log.
+// Devolve "" se forem consistentes. Chamar com e.mu travado.
+func (e *Engine) checkIndex(res scanResult, live map[uint64]location) string {
+	if res.validEnd != e.end {
+		return fmt.Sprintf("fim do log válido (%d) diverge do fim esperado pelo engine (%d)", res.validEnd, e.end)
+	}
+	if len(live) != len(e.index) {
+		return fmt.Sprintf("índice tem %d chaves, o log tem %d chaves vivas", len(e.index), len(live))
+	}
+	for k, loc := range e.index {
+		got, ok := live[k]
+		if !ok {
+			return fmt.Sprintf("chave %d está no índice mas não está viva no log", k)
+		}
+		if got != loc {
+			return fmt.Sprintf("chave %d: índice aponta para offset %d (%d bytes), log diz offset %d (%d bytes)",
+				k, loc.offset, loc.size, got.offset, got.size)
+		}
+	}
+	return ""
 }
 
 // VerifyDir verifica o data.log em dir sem abrir o engine e sem modificar

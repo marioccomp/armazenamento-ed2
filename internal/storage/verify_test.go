@@ -150,3 +150,106 @@ func TestVerifyDirNotInitialized(t *testing.T) {
 		t.Fatal("VerifyDir não deveria criar nada")
 	}
 }
+
+func mustVerify(t *testing.T, e *Engine) VerifyReport {
+	t.Helper()
+	r, err := e.Verify()
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	return r
+}
+
+func TestEngineVerify(t *testing.T) {
+	dir := buildMixedLog(t)
+	size := fileSize(t, dir)
+	want := VerifyReport{OK: true, Records: 7, LiveKeys: 2, ValidBytes: size, FileBytes: size}
+
+	e := mustOpen(t, dir)
+	if got := mustVerify(t, e); got != want {
+		t.Fatalf("Verify = %+v, esperado %+v", got, want)
+	}
+	if e.Len() != want.LiveKeys {
+		t.Fatalf("Len = %d, LiveKeys = %d", e.Len(), want.LiveKeys)
+	}
+
+	// mais operações no mesmo engine aberto
+	if err := e.Put(5, []byte("cinco")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Delete(2); err != nil {
+		t.Fatal(err)
+	}
+	got := mustVerify(t, e)
+	if !got.OK || got.Records != 9 || got.LiveKeys != e.Len() || got.ValidBytes != fileSize(t, dir) {
+		t.Fatalf("Verify após mais operações = %+v (Len %d)", got, e.Len())
+	}
+
+	// Verify não altera o estado
+	mustGet(t, e, 5, []byte("cinco"))
+	mustGet(t, e, 4, []byte(strings.Repeat("x", 1000)))
+	mustGet(t, e, 2, nil)
+	if err := e.Put(6, []byte("seis")); err != nil {
+		t.Fatal(err)
+	}
+	mustGet(t, e, 6, []byte("seis"))
+
+	// depois de reabrir, o mesmo relatório que antes de fechar
+	before := mustVerify(t, e)
+	e.Close()
+	e = mustOpen(t, dir)
+	if after := mustVerify(t, e); after != before {
+		t.Fatalf("Verify após reabrir = %+v, antes = %+v", after, before)
+	}
+	if dirReport := mustVerifyDir(t, dir); dirReport != before {
+		t.Fatalf("VerifyDir = %+v, Verify = %+v", dirReport, before)
+	}
+}
+
+func TestEngineVerifyClosed(t *testing.T) {
+	e, _ := openTemp(t)
+	e.Close()
+	if _, err := e.Verify(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("erro = %v, esperado ErrClosed", err)
+	}
+}
+
+// O índice em memória é adulterado por dentro: Verify tem que perceber.
+func TestEngineVerifyDetectsIndexMismatch(t *testing.T) {
+	tamper := map[string]func(e *Engine){
+		"chave a mais":   func(e *Engine) { e.index[99] = location{offset: fileHeaderSize + record.HeaderSize} },
+		"chave a menos":  func(e *Engine) { delete(e.index, 4) },
+		"offset errado":  func(e *Engine) { l := e.index[4]; l.offset++; e.index[4] = l },
+		"tamanho errado": func(e *Engine) { l := e.index[2]; l.size--; e.index[2] = l },
+		"fim errado":     func(e *Engine) { e.end -= 3 },
+	}
+	for name, f := range tamper {
+		t.Run(name, func(t *testing.T) {
+			e := mustOpen(t, buildMixedLog(t))
+			f(e)
+			got := mustVerify(t, e)
+			if got.OK || got.Error == "" {
+				t.Fatalf("Verify deveria detectar a divergência: %+v", got)
+			}
+		})
+	}
+}
+
+// Bytes além de e.end (ex.: escrita parcial após falha de E/S) são lixo.
+func TestEngineVerifyGarbageAfterEnd(t *testing.T) {
+	dir := buildMixedLog(t)
+	e := mustOpen(t, dir)
+	f, err := os.OpenFile(filepath.Join(dir, LogFileName), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("lixo")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	got := mustVerify(t, e)
+	if got.OK || got.TailGarbageBytes != 4 {
+		t.Fatalf("Verify deveria apontar 4 bytes de lixo: %+v", got)
+	}
+}
