@@ -85,3 +85,131 @@ motivo acima.
 nunca produz uma confirmação falsa. Não há lock entre processos: dois
 `engine run` no mesmo diretório corromperiam o log. Isso fica fora do escopo
 da E1.
+
+---
+
+## ADR-004 — Escopo da entrega única
+
+**Contexto.** O enunciado mudou depois que a SPEC foi escrita: as três
+entregas viraram uma entrega única (segunda-feira, 7/12), sem Docker, sem
+crash recovery obrigatório, sem SCAN e sem benchmarks. VERIFY passou a ser
+também uma operação do protocolo JSONL ("verifica a integridade básica dos
+arquivos persistentes"). Os datasets podem ser maiores que a RAM. A avaliação
+foca em correção e persistência, não em desempenho.
+
+**Decisão.**
+- Saem do escopo: `Dockerfile`, `scripts/crashtest.sh`, `scripts/bench.sh` e
+  os experimentos do §11, SCAN e índice em memória secundária (antiga E2), e
+  compactação do log. Nenhum deles é cobrado, e cada um consumiria o pouco
+  tempo que resta sem melhorar a nota em correção.
+- A recuperação de crash que já existe (`Open` trunca no primeiro registro
+  inválido, ADR-001/003) **foi mantida**: já está pronta e testada, e é o que
+  garante que reabrir depois de um encerramento abrupto não devolve respostas
+  erradas.
+- VERIFY passa a existir em dois lugares com o mesmo relatório:
+  `Engine.Verify()` (engine aberto, op `verify` do JSONL) e
+  `storage.VerifyDir()` (subcomando `engine verify`). Ver ADR-006.
+- Valores nunca ficam em RAM: só o índice `chave → (offset, tamanho)`.
+
+**Alternativas.** Implementar SCAN com um índice ordenado e compactação
+"por garantia", o que aumentaria a superfície de bugs às vésperas da entrega.
+
+**Consequências.** O log só cresce (sobrescritas e deletes ocupam espaço até
+o fim). A RAM usada é proporcional ao número de chaves distintas vivas
+(~dezenas de bytes por chave no `map`), não ao tamanho dos valores: com 200
+MiB de valores de 1 MiB, o heap fica em ~2,2 MiB (`TestLargeValuesNotInRAM`).
+Um dataset com centenas de milhões de chaves distintas não caberia; isso fica
+registrado como limitação.
+
+---
+
+## ADR-005 — Política de fsync: `SyncBatch` (group commit)
+
+**Contexto.** `SyncAlways` faz um `fsync` por operação. A regra 3 do
+`CLAUDE.md` exige que nenhuma resposta seja escrita antes de a operação estar
+durável, mas não exige um `fsync` por operação.
+
+**Medição** (`go test -run TestThroughput -v ./internal/storage/`, 100 mil
+`Put` de 100 B, Windows 10, disco local, tempo incluindo o `Close`):
+
+| Modo                          | Tempo        | ops/s     |
+| ----------------------------- | ------------ | --------- |
+| `SyncAlways`                  | ~1 min 56 s  | ~860      |
+| `SyncBatch` (BatchSize 1024)  | ~170 ms      | ~590 mil  |
+| `SyncNone` (só referência)    | ~1,0 s       | ~98 mil   |
+
+`SyncAlways` passa muito do limite de ~10 s que nos demos para um workload
+desse tamanho. (`SyncNone` fica mais lento que `SyncBatch` porque faz um
+`WriteAt` por operação, sem buffer.)
+
+**Decisão.** Adotar `SyncBatch`:
+- As escritas vão para um `bufio.Writer` de 1 MiB sobre o arquivo. A cada
+  `BatchSize` escritas (padrão 1024), em `Engine.Sync()` e em `Close`, o
+  engine faz flush + `fsync`.
+- **Um `Put`/`Delete` que retorna `nil` em `SyncBatch` não está
+  necessariamente durável.** O protocolo deve chamar `Engine.Sync()` antes de
+  escrever no output as respostas acumuladas (SPEC §6). É isso que preserva a
+  regra 3.
+- Um `Get` de valor que ainda está no buffer faz flush (sem `fsync`) e lê do
+  arquivo com `ReadAt`, como qualquer outro `Get`. Um só caminho de leitura é
+  mais fácil de acertar que ler do buffer em memória. Só nesse caso o `Get`
+  troca o `RLock` pelo `Lock`.
+- `Verify` também faz flush antes de ler.
+- Valores maiores que o buffer vão direto para o arquivo (sem `fsync`), então
+  o buffer nunca segura valores grandes em RAM.
+- O erro de E/S continua pegajoso (ADR-003): uma falha no flush ou no `fsync`
+  derruba as escritas até reabrir, e `Sync` passa a devolver sempre esse erro.
+- `Options{}` continua `SyncAlways`, para não mudar o comportamento dos testes
+  existentes nem de quem não pedir lote explicitamente.
+
+**Alternativas.** Manter `SyncAlways` (correto, mas ~2 min para 100 mil
+operações); usar `SyncNone` (rápido, mas viola a regra 3); fazer flush por
+tempo (ex.: a cada 10 ms), o que exigiria uma goroutine e deixaria o ponto de
+durabilidade não determinístico.
+
+**Consequências.** A durabilidade passa a ser responsabilidade conjunta do
+engine e do protocolo: se o protocolo esquecer o `Sync`, uma resposta pode
+sair antes do `fsync`. Num crash, perdem-se no máximo as operações do lote
+corrente, que nunca foram confirmadas para fora.
+
+---
+
+## ADR-006 — VERIFY
+
+**Contexto.** O enunciado pede uma operação que "verifica a integridade
+básica dos arquivos persistentes", tanto no protocolo quanto em
+`engine verify`.
+
+**Decisão.** Um mesmo `VerifyReport` (`ok`, `records`, `live_keys`,
+`valid_bytes`, `file_bytes`, `tail_garbage_bytes`, `error`) com duas entradas:
+- `VerifyDir(dir)` abre `data.log` com `os.Open` (somente leitura) e confere:
+  1. o cabeçalho do arquivo (magic, versão, CRC);
+  2. registro a registro, com o mesmo `scanLog` da recuperação: cabeçalho
+     completo, `type` válido, `vlen <= MaxValueSize`, lápide sem valor, valor
+     completo e CRC32-C;
+  3. que a varredura termina exatamente no fim do arquivo (sem lixo no fim).
+- `Engine.Verify()` faz o mesmo sobre o arquivo do engine aberto (até
+  `e.end`) e ainda confere o índice em memória contra o log: o fim válido é
+  `e.end`, o número de chaves vivas é `len(index)` e cada chave do índice
+  aponta para o offset e o tamanho do último PUT dela no log.
+- Corrupção vai em `ok = false` + `error`. O `error` de retorno do Go só
+  existe para falha de E/S (ou `ErrNotInitialized`/`ErrClosed`).
+- **Somente leitura:** nunca trunca nem escreve. A única ação em `Verify` é o
+  flush do buffer de `SyncBatch` (ADR-005), que não muda o estado lógico.
+- `engine verify` imprime o relatório indentado no stdout; exit 0 se
+  `ok`, 1 caso contrário.
+
+**Alternativas.** Reaproveitar o `Open` (que trunca o lixo, então não serve
+para verificar); comparar valores além de offsets (exigiria ler todos os
+valores de novo, sem ganho de detecção, já que o CRC cobre o valor).
+
+**Consequências / o que não detecta.**
+- Um registro válido apagado inteiro, ou o arquivo truncado exatamente num
+  limite de registro: o log continua bem formado e o VERIFY dá `ok`. Não há
+  contagem nem checksum global do arquivo.
+- Registros válidos depois do primeiro inválido não são examinados (a
+  varredura para no primeiro problema, como a recuperação).
+- Um bit flip que por acaso mantenha o CRC32-C válido (probabilidade ~2⁻³²
+  por registro corrompido).
+- O custo é linear no tamanho do log, e `Engine.Verify` segura o lock
+  exclusivo enquanto roda.

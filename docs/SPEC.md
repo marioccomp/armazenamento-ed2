@@ -159,19 +159,24 @@ Isole essas escolhas em um único lugar no código para trocar fácil.
 **Invariante:** uma resposta só é escrita no arquivo de output depois que todos os registros
 das operações até ela estão em disco com `fsync`.
 
-Modos (`--sync`):
+**Modo escolhido: `SyncBatch` (group commit)**, ver ADR-005. Medido: 100 mil `Put` de 100 B levam
+~1 min 56 s com `SyncAlways` e ~170 ms com `SyncBatch`.
 
-- `batch` (**padrão**), também chamado _group commit_: as escritas no log passam por um buffer.
-  A cada `--batch-size` operações (padrão 1024) **e** no fim do workload, o engine faz:
-  1. flush do buffer do log;
-  2. `fsync` do log;
-  3. flush das respostas acumuladas para o output.
-- `always`: `fsync` a cada escrita (lento; usado como baseline nos experimentos).
-- `none`: sem `fsync` (só para medir o custo do fsync; **nunca** o padrão).
+Modos no storage (`storage.Options.Sync`) e no CLI (`--sync`):
 
-**Leituras e buffer:** um `GET` precisa enxergar escritas que ainda estão no buffer.
-Solução simples: se o `offset` da chave for maior ou igual ao fim já descarregado,
-faça flush do buffer (sem fsync) antes do `ReadAt`. Documente a escolha.
+- `SyncBatch` / `batch` (**padrão do CLI**): as escritas passam por um `bufio.Writer` de 1 MiB.
+  A cada `Options.BatchSize` escritas (`--batch-size`, padrão 1024), em `Engine.Sync()` e em `Close`,
+  o engine faz flush do buffer + `fsync` do log.
+  - Um `Put`/`Delete` que retornou sucesso **não está necessariamente durável**.
+    O protocolo chama `Engine.Sync()` e só **depois** faz flush das respostas acumuladas para o output
+    (no fim de cada lote e no fim do workload). É isso que garante a invariante.
+- `SyncAlways` / `always` (padrão de `storage.Options{}`): `fsync` a cada escrita. `Sync()` não faz nada.
+- `SyncNone` / `none`: sem `fsync` (só para medir; **nunca** o padrão).
+
+**Leituras e buffer:** um `GET` enxerga escritas que ainda estão no buffer. Se o valor da chave
+termina depois do fim já entregue ao sistema operacional, o `Get` faz flush do buffer (sem `fsync`)
+e lê com `ReadAt`, como sempre. Valores maiores que o buffer vão direto para o arquivo, então o
+buffer nunca segura valores grandes em RAM.
 
 ---
 
@@ -195,7 +200,15 @@ faça flush do buffer (sem fsync) antes do `ReadAt`. Documente a escolha.
 
 ### `verify` (somente leitura)
 
-Mesma varredura, sem modificar nada. Imprime em stdout:
+Mesma varredura, sem modificar nada (nunca trunca). Ver ADR-006. Duas entradas, mesmo relatório:
+
+- `storage.VerifyDir(dir)`: abre `data.log` somente para leitura. Usado por `engine verify`, que
+  imprime o relatório indentado no stdout e sai com 0 se `ok`, 1 se não (erro de E/S ou diretório
+  não inicializado: mensagem em stderr, exit 1).
+- `(*Engine).Verify()`: engine já aberto, usado pela operação `verify` do protocolo JSONL. Em
+  `SyncBatch` faz flush do buffer antes de ler. Além do log, confere o índice em memória: a
+  varredura termina em `e.end`, o número de chaves vivas é `len(index)` e cada chave aponta para o
+  offset e o tamanho do último PUT dela.
 
 ```json
 {
@@ -204,10 +217,22 @@ Mesma varredura, sem modificar nada. Imprime em stdout:
   "live_keys": 9876,
   "valid_bytes": 1048576,
   "file_bytes": 1048576,
-  "tail_garbage_bytes": 0,
-  "error": null
+  "tail_garbage_bytes": 0
 }
 ```
+
+| Campo                | Significado                                                                |
+| -------------------- | -------------------------------------------------------------------------- |
+| `ok`                 | cabeçalho válido, todos os registros válidos, sem lixo no fim e (no engine aberto) índice consistente |
+| `records`            | registros válidos (PUT + DELETE) até o primeiro inválido                   |
+| `live_keys`          | chaves vivas segundo o log                                                 |
+| `valid_bytes`        | offset logo após o último registro válido (inclui os 16 B do cabeçalho)   |
+| `file_bytes`         | tamanho do arquivo                                                         |
+| `tail_garbage_bytes` | `file_bytes - valid_bytes`                                                 |
+| `error`              | motivo quando `ok` é `false`; omitido quando `ok` é `true`                 |
+
+O `error` de retorno em Go é só para falha de E/S (e `ErrNotInitialized`/`ErrClosed`); corrupção
+vai em `ok = false` + `error`.
 
 ---
 
@@ -314,10 +339,10 @@ Cada item = um commit, com testes passando.
 2. [x] `internal/record`: encode/decode + CRC32-C + testes de ida e volta e de bit flip.
 3. [x] `internal/storage`: `init` atômico, cabeçalho do arquivo, `Open` com recuperação, `Put`/`Get`/`Delete`/`Close` com `--sync always`.
 4. [x] Testes de storage: reabrir, truncamento exaustivo por offset, lixo no fim.
-5. [ ] `internal/oracle` + teste diferencial com reaberturas aleatórias.
+5. [x] `internal/oracle` + teste diferencial com reaberturas aleatórias.
 6. [ ] `internal/protocol` + `engine run` completo; teste de ida e volta com strings Unicode/escapes e valores grandes.
-7. [ ] Group commit (`--sync batch`, `--batch-size`) respeitando a invariante do §6, com o GET enxergando o buffer.
-8. [ ] `engine verify`.
+7. [x] Group commit (`--sync batch`, `--batch-size`) respeitando a invariante do §6, com o GET enxergando o buffer (no storage: `SyncBatch` + `Engine.Sync()`; o protocolo chama `Sync` antes de escrever as respostas).
+8. [x] `engine verify` + `Engine.Verify()` para a operação `verify` do protocolo.
 9. [ ] `cmd/gen` (gerador de workloads).
 10. [ ] `scripts/crashtest.sh` rodando ≥100 iterações sem falha.
 11. [ ] `Dockerfile` multi-stage (binário estático, `CGO_ENABLED=0`) com o executável em `/engine`.
