@@ -28,9 +28,6 @@ const usage = `uso:
   engine describe
 `
 
-// errNotImplemented marca subcomandos ainda não implementados no checklist.
-var errNotImplemented = errors.New("ainda não implementado")
-
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -231,9 +228,9 @@ var engineDescription = description{
 	Delivery:     1,
 	Language:     "go",
 	Architecture: "append-only log + in-memory hash index (Bitcask-style)",
-	Durability:   "group commit (fsync per batch)",
+	Durability:   "fsync per write before each response",
 	Integrity:    "CRC32-C per record",
-	Operations:   []string{"put", "get", "delete"},
+	Operations:   []string{"put", "get", "delete", "verify"},
 }
 
 func cmdDescribe(stdout io.Writer) error {

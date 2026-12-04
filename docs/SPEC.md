@@ -245,9 +245,9 @@ vai em `ok = false` + `error`.
   "delivery": 1,
   "language": "go",
   "architecture": "append-only log + in-memory hash index (Bitcask-style)",
-  "durability": "group commit (fsync per batch)",
+  "durability": "fsync per write before each response",
   "integrity": "CRC32-C per record",
-  "operations": ["put", "get", "delete"]
+  "operations": ["put", "get", "delete", "verify"]
 }
 ```
 
