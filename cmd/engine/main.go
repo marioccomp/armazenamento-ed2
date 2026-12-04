@@ -90,7 +90,8 @@ func cmdRun(args []string, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	input := fs.String("input", "", "arquivo de workload JSONL")
 	output := fs.String("output", "", "arquivo de respostas JSONL")
-	// TODO(ADR-005): o padrão de --sync segue o que a Pessoa B registrar.
+	// Padrão batch: group commit do storage, com Sync antes de cada escrita
+	// de respostas no output (ADR-005).
 	syncMode := fs.String("sync", "batch", "política de fsync: batch|always|none")
 	batchSize := fs.Int("batch-size", 1024, "operações por group commit (--sync batch)")
 	if err := fs.Parse(args); err != nil {
@@ -107,18 +108,23 @@ func cmdRun(args []string, stderr io.Writer) error {
 		return fmt.Errorf("--batch-size deve ser > 0, recebido %d", *batchSize)
 	}
 	opts := storage.Options{
-		Sync: mode,
-		Logf: log.New(stderr, "storage: ", 0).Printf,
+		Sync:      mode,
+		BatchSize: *batchSize,
+		Logf:      log.New(stderr, "storage: ", 0).Printf,
 	}
 	return runWorkload(*dataDir, *input, *output, opts)
 }
 
-// parseSyncMode traduz a flag --sync para o storage. O modo batch (group
-// commit) ainda não existe no storage; até lá ele usa SyncAlways, que é o
-// mais seguro. A flag continua aceita para não mudar a interface da CLI.
+// parseSyncMode traduz a flag --sync para o storage (ADR-005):
+//   - batch (padrão): SyncBatch, fsync a cada --batch-size escritas e sempre
+//     antes de respostas irem para o output (o protocol.Run chama Sync);
+//   - always: SyncAlways, fsync a cada escrita;
+//   - none: SyncNone, sem fsync nenhum (só para medir; nunca o padrão).
 func parseSyncMode(s string) (storage.SyncMode, error) {
 	switch s {
-	case "always", "batch":
+	case "batch":
+		return storage.SyncBatch, nil
+	case "always":
 		return storage.SyncAlways, nil
 	case "none":
 		return storage.SyncNone, nil
@@ -228,7 +234,7 @@ var engineDescription = description{
 	Delivery:     1,
 	Language:     "go",
 	Architecture: "append-only log + in-memory hash index (Bitcask-style)",
-	Durability:   "fsync per write before each response",
+	Durability:   "group commit: fsync every batch and before responses reach the output",
 	Integrity:    "CRC32-C per record",
 	Operations:   []string{"put", "get", "delete", "verify"},
 }

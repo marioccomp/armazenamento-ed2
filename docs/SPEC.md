@@ -159,21 +159,22 @@ Isole essas escolhas em um único lugar no código para trocar fácil.
 **Invariante:** uma resposta só é escrita no arquivo de output depois que todos os registros
 das operações até ela estão em disco com `fsync`.
 
-**Modo usado pelo `engine run`: `SyncAlways`** (ver ADR-005). `--sync always` e `--sync batch`
-caem nele; `--sync none` vira `SyncNone`. Medido: 100 mil `Put` de 100 B levam ~1 min 57 s com
-`SyncAlways` e ~180 ms com `SyncBatch` (Windows); no Linux, 50 mil operações pelo `engine run`
-levam ~15 s com `always`.
+**Modo usado pelo `engine run`: `SyncBatch`** (padrão `--sync batch`, ver ADR-005). O
+`protocol.Run` escreve as respostas através de um escritor que chama `Engine.Sync()` antes de
+repassar qualquer byte ao output, então a invariante acima vale. `--sync always` vira `SyncAlways`
+e `--sync none` vira `SyncNone`. Medido no Linux, 49 mil operações pelo `engine run`: ~6,3 s com
+`always` e ~0,27 s com `batch`, com saída e `data.log` idênticos. No Windows, 100 mil `Put` de
+100 B: ~1 min 57 s com `SyncAlways` e ~180 ms com `SyncBatch`.
 
 Modos do storage (`storage.Options.Sync`):
 
 - `SyncAlways` (padrão de `storage.Options{}`): `fsync` a cada escrita, antes de o `Put`/`Delete`
   retornar. `Sync()` não faz nada.
-- `SyncBatch` (group commit, disponível e testado, ainda não ligado no `engine run`): as escritas
+- `SyncBatch` (group commit, usado pelo `engine run`): as escritas
   passam por um `bufio.Writer` de 1 MiB. A cada `Options.BatchSize` escritas (padrão 1024), em
   `Engine.Sync()` e em `Close`, o engine faz flush do buffer + `fsync` do log.
-  Um `Put`/`Delete` que retornou sucesso **não está necessariamente durável**: para usar este modo,
-  o protocolo precisa chamar `Engine.Sync()` antes de cada escrita no arquivo de output. Hoje o
-  `protocol.Run` não faz isso, por isso o `run` usa `SyncAlways`.
+  Um `Put`/`Delete` que retornou sucesso **não está necessariamente durável**: por isso o
+  `protocol.Run` chama `Engine.Sync()` antes de cada escrita no arquivo de output.
 - `SyncNone`: sem `fsync`, nem no `Close` (só para medir; **nunca** o padrão).
 
 **Leituras e buffer (`SyncBatch`):** um `GET` enxerga escritas que ainda estão no buffer. Se o valor da chave
