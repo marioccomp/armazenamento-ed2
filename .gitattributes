@@ -1,0 +1,11 @@
+# O grupo programa no Windows, mas a correção roda em Linux.
+# Scripts com CRLF quebram no bash ("/usr/bin/env: 'bash\r'"), então
+# forçamos LF no checkout em qualquer máquina, mesmo com core.autocrlf=true.
+* text=auto eol=lf
+*.sh text eol=lf
+*.go text eol=lf
+*.jsonl text eol=lf
+Makefile text eol=lf
+
+*.pdf binary
+*.zip binary

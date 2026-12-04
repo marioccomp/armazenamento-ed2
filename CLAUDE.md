@@ -185,7 +185,16 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
   `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
-- [ ] `run.sh`, `.gitattributes`, binário estático (C)
-- [ ] `tests/` + `tests/run_tests.sh` (C)
+- [x] `run.sh`, `.gitattributes`, `scripts/package.sh` (binário estático + zip via `git archive`) (C) —
+  branch `entrega`. `run.sh` usa `bin/engine-linux-amd64` > `bin/engine` > `go build`, e nunca
+  mexe no `--data-dir`. Testado no WSL: zip gerado pelo `package.sh`, extraído numa pasta
+  limpa e rodado **sem Go no PATH**: os 10 casos passam só com o binário estático
+- [x] `tests/` + `tests/run_tests.sh` (C) — 10 casos em `tests/cases/` (etapas no mesmo data-dir),
+  todos passando; o texto do `error` não é comparado. Falta ajustar os `expected` à especificação formal
+  (delete inexistente, id ilegível, verify)
+- ⚠️ A máquina da Pessoa C tem `core.autocrlf=true`: o `.gitattributes` força LF em tudo.
+  Quem clonou antes dele e vê o `gofmt -l` acusar todos os arquivos: é CRLF no working tree;
+  `git rm --cached -r . -q && git reset --hard` (sem mudanças locais!) regrava com LF
+- Go no WSL da Pessoa C: `~/.local/go` (1.27.4), no PATH via `~/.bashrc`
 - [ ] README, ADR-004/005, relatório (todos)
 - Obs.: `go test -race` não roda na máquina Windows do grupo (MinGW 32-bit no PATH); rodar no WSL/Linux.
