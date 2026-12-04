@@ -25,8 +25,20 @@ etapa depois da primeira testa persistência após reiniciar.
 | `09-erros` | linha que não é JSON, op desconhecida, chave ausente, negativa, em string e acima de 2^64−1; o engine responde `error` e continua |
 | `10-chaves-extremas` | chaves `0`, `18446744073709551615` e 2^53+1 (perde precisão se virar `float64`) |
 
-O texto do campo `error` não é comparado, só o `id` e o `status`.
+Erros seguem o formato oficial `{"id":N,"status":"error","message":"..."}`
+(`docs/SPEC.md` §12); o texto do `message` não é comparado, só o `id` e o `status`.
 
-Formatos ainda **não confirmados** pela especificação formal da disciplina
-(ajustar os `expected` se ela disser outra coisa): DELETE de chave inexistente
-(`not_found`), `id` de linha ilegível (`null`) e resposta de VERIFY (`ok`).
+Ainda **não especificados** pela disciplina (mantidos por coerência com o GET):
+DELETE de chave inexistente → `not_found` e `id` de linha ilegível → `null`.
+
+## Workload público
+
+Além destes casos, o workload público da disciplina está em `workloads/public/`,
+com o verificador oficial em `scripts/check_results.py`:
+
+```bash
+./run.sh --data-dir ./data-publica --input workloads/public/persistence-setup.jsonl --output setup-results.jsonl
+python3 scripts/check_results.py workloads/public/persistence-setup.expected.jsonl setup-results.jsonl
+./run.sh --data-dir ./data-publica --input workloads/public/persistence-restart.jsonl --output restart-results.jsonl
+python3 scripts/check_results.py workloads/public/persistence-restart.expected.jsonl restart-results.jsonl
+```

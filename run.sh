@@ -3,21 +3,20 @@
 #
 #   ./run.sh --data-dir CAMINHO --input CAMINHO --output CAMINHO
 #
-# Repassa os argumentos para `engine run`. Qual binário é usado, em ordem:
-#   1. bin/engine-linux-amd64  (binário estático que vai no zip; não precisa de Go)
-#   2. bin/engine              (compilado localmente)
-#   3. compila bin/engine com `go build`, se o Go estiver instalado
+# Compila o engine (go build, Go 1.22+) e repassa os argumentos para
+# `engine run`. Com o cache do Go, a recompilação depois da primeira vez
+# leva menos de um segundo, e garante que nunca roda um binário desatualizado.
+# Sem Go instalado, usa um binário já existente em bin/, se houver.
 #
 # Regras importantes:
 #   - NUNCA apaga nem reinicializa o --data-dir: o segundo workload precisa
-#     enxergar os dados do primeiro. O engine inicializa o diretório sozinho
-#     se ele ainda não existir (init idempotente).
+#     enxergar os dados do primeiro. O engine cria e inicializa o diretório
+#     sozinho quando ele ainda não existe (init idempotente).
 #   - Mensagens do script vão para stderr; o exit code é o do engine.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREBUILT="$ROOT/bin/engine-linux-amd64"
-LOCAL="$ROOT/bin/engine"
+ENGINE="$ROOT/bin/engine"
 
 die() {
 	echo "run.sh: $*" >&2
@@ -29,23 +28,10 @@ if [ "$#" -eq 0 ]; then
 	exit 2
 fi
 
-ENGINE=""
-if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] && [ -f "$PREBUILT" ]; then
-	# O zip pode perder o bit de execução dependendo de como foi extraído.
-	[ -x "$PREBUILT" ] || chmod +x "$PREBUILT" 2>/dev/null || true
-	[ -x "$PREBUILT" ] && ENGINE="$PREBUILT"
-fi
-
-if [ -z "$ENGINE" ] && [ -x "$LOCAL" ]; then
-	ENGINE="$LOCAL"
-fi
-
-if [ -z "$ENGINE" ]; then
-	command -v go >/dev/null 2>&1 ||
-		die "nenhum binário em bin/ e o Go não está instalado (precisa de Go 1.22+ para compilar)"
-	echo "run.sh: compilando bin/engine..." >&2
-	(cd "$ROOT" && go build -o "$LOCAL" ./cmd/engine) || die "falha ao compilar o engine"
-	ENGINE="$LOCAL"
+if command -v go >/dev/null 2>&1; then
+	(cd "$ROOT" && go build -o "$ENGINE" ./cmd/engine) || die "falha ao compilar o engine"
+elif [ ! -x "$ENGINE" ]; then
+	die "Go não encontrado e não há bin/engine; instale o Go 1.22+ (veja o README)"
 fi
 
 exec "$ENGINE" run "$@"

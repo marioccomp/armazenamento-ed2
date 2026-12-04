@@ -5,3 +5,13 @@
 # diretórios de dados de testes manuais
 /data/
 /tmp/
+
+# saídas de execuções manuais e do workload público
+/data-publica/
+*-results.jsonl
+
+# zip de entrega (gerado por scripts/package.sh) e material solto da disciplina
+/ED2_*.zip
+/workload-publico-ed2.zip
+/guia-submissao-validacao.pdf
+/Lista de exercicios/

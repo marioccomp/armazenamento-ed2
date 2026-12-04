@@ -156,7 +156,15 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 
 - [x] Núcleo do storage pronto e testado (passos 1–4 da SPEC antiga)
 - [x] CLAUDE.md atualizado para a entrega única
-- [ ] Especificação formal JSONL, workload público e verificador no repositório (C)
+- [x] Especificação formal, workload público e verificador no repositório (C, 4/12):
+  guia em `docs/guia-submissao-validacao.pdf`, workload em `workloads/public/`, verificador em
+  `scripts/check_results.py`; resumo em `docs/SPEC.md` §12. **Workload público: PASS 8/8 e 5/5.**
+  - ⚠️ **Erro oficial usa `"message"`, não `"error"`** (o verificador compara o objeto inteiro).
+    Correção da A5: em `format.go`, `json:"error,omitempty"` → `json:"message,omitempty"`
+    (renomear o campo `Error` para `Message`) e atualizar os testes de `format_test.go`,
+    `roundtrip_test.go` e `run_test.go`. Testado numa cópia: com isso, o caso `09-erros` passa
+  - Submissão **pelo Moodle**, zip `ED2_2026_2_grupo-XX.zip` com `README.md`, `run.sh`, código,
+    `tests/` e `report.pdf` na raiz; **sem binários** (`run.sh` compila). `scripts/package.sh NN` monta
 - [ ] `internal/protocol` + `engine run` (A) — na `main` desde 4/12; falta só a A5
   - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
     (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
@@ -185,13 +193,12 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
   `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
-- [x] `run.sh`, `.gitattributes`, `scripts/package.sh` (binário estático + zip via `git archive`) (C) —
+- [x] `run.sh`, `.gitattributes`, `scripts/package.sh` (zip do guia via `git archive`) (C) —
   branch `entrega`. `run.sh` usa `bin/engine-linux-amd64` > `bin/engine` > `go build`, e nunca
-  mexe no `--data-dir`. Testado no WSL: zip gerado pelo `package.sh`, extraído numa pasta
-  limpa e rodado **sem Go no PATH**: os 10 casos passam só com o binário estático
+  mexe no `--data-dir`. Sempre recompila com `go build` (evita binário desatualizado); sem Go,
+  usa `bin/engine` se existir. Cria o `--data-dir` (inclusive pastas intermediárias)
 - [x] `tests/` + `tests/run_tests.sh` (C) — 10 casos em `tests/cases/` (etapas no mesmo data-dir),
-  todos passando; o texto do `error` não é comparado. Falta ajustar os `expected` à especificação formal
-  (delete inexistente, id ilegível, verify)
+  o texto do `message` não é comparado. 9/10 passam; o `09-erros` falha até a correção do `message`
 - ⚠️ A máquina da Pessoa C tem `core.autocrlf=true`: o `.gitattributes` força LF em tudo.
   Quem clonou antes dele e vê o `gofmt -l` acusar todos os arquivos: é CRLF no working tree;
   `git rm --cached -r . -q && git reset --hard` (sem mudanças locais!) regrava com LF

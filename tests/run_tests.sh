@@ -13,7 +13,7 @@
 # como nos workloads públicos.
 #
 # Comparação: a saída precisa bater byte a byte com o expected, com uma
-# exceção: o texto do campo "error" é ignorado (só o status "error" e o id
+# exceção: o texto do campo "message" é ignorado (só o status "error" e o id
 # importam), para a mensagem poder melhorar sem quebrar os testes.
 set -euo pipefail
 
@@ -24,9 +24,10 @@ FILTER="${1:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Remove ,"error":"..." de cada linha (respeitando aspas escapadas).
+# Remove ,"message":"..." de cada linha (respeitando aspas escapadas).
+# O formato oficial de erro é {"id":N,"status":"error","message":"..."} (docs/SPEC.md §12).
 normalize() {
-	sed -E 's/,"error":"([^"\\]|\\.)*"//' "$1"
+	sed -E 's/,"message":"([^"\\]|\\.)*"//' "$1"
 }
 
 pass=0
