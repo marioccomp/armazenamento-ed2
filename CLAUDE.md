@@ -176,7 +176,9 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     **Decisão:** linha com bytes UTF-8 inválidos e `value` com surrogate `\uD800–\uDFFF` sem par
     viram resposta `error` (nada é gravado), em vez da troca silenciosa por U+FFFD do Go;
     pares de surrogates são aceitos. Detalhes em `decode.go`
-  - [ ] A5 spec formal + Verify real · A6 merge
+  - [x] A6 adiantada: ADR-006 (protocolo) e ADR-007 (UTF-8) em `docs/DECISIONS.md`;
+    ADR-004/005 seguem reservadas para a Pessoa B
+  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C) · A6 merge na `main`
 - ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
   Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
   `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
