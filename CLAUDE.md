@@ -159,7 +159,7 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 - [x] Núcleo do storage pronto e testado (passos 1–4 da SPEC antiga)
 - [x] CLAUDE.md atualizado para a entrega única
 - [ ] Especificação formal JSONL, workload público e verificador no repositório (C)
-- [ ] `internal/protocol` + `engine run` (A) — na `main` desde 4/12; falta só a A5
+- [x] `internal/protocol` + `engine run` (A) — completo (4/12); falta só a A6 (relatório e apresentação)
   - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
     (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
     (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
@@ -182,10 +182,11 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     ADR-004/005 seguem reservadas para a Pessoa B
   - [x] **Merge da `protocolo` na `main` em 4/12** (adiantado para B e C já testarem com o
     `engine run` real). A `protocolo` continua aberta para a A5; novo merge no final
-  - [ ] A5 spec formal + Verify real — o Verify real foi ligado pela Pessoa B na `storage-verify`
-- [x] Fsync (B, ADR-005): o `engine run` fica em `SyncAlways` (Linux, 50 mil ops ≈ 15 s, medido
-  na A3). O storage tem `SyncBatch` + `Engine.Sync()`, testado, mas só pode ser ligado no `run`
-  quando o protocolo chamar `Sync()` antes de escrever as respostas no output
+  - [x] A5: erro com `message` (guia oficial); Verify real (ligado pela Pessoa B); fsync em lote
+    no `run` (`syncWriter` chama `Engine.Sync()` antes de escrever respostas no output); stubs do
+    esqueleto antigo removidos (`cmd/gen`, `bench.sh`, `crashtest.sh`, `results/`, alvos do `Makefile`)
+- [x] Fsync (B + A, ADR-005): `engine run` em `SyncBatch` (padrão `--sync batch`), com `Sync()`
+  antes de cada escrita no output. Linux, 49 mil ops: `always` ≈ 6,3 s, `batch` ≈ 0,27 s, mesma saída
 - [x] `Engine.Verify` / `VerifyDir` / `engine verify` (B, ADR-008), `internal/oracle` + teste
   diferencial e teste de valores grandes (200 MiB de dados, heap ~2 MiB) — branch `storage-verify`
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)

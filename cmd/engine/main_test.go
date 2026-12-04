@@ -497,7 +497,7 @@ func TestParseSyncMode(t *testing.T) {
 		wantErr bool
 	}{
 		{"always", storage.SyncAlways, false},
-		{"batch", storage.SyncAlways, false}, // até o group commit existir
+		{"batch", storage.SyncBatch, false},
 		{"none", storage.SyncNone, false},
 		{"", 0, true},
 		{"ALWAYS", 0, true},

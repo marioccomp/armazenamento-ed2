@@ -35,7 +35,31 @@ type store interface {
 // Run não fecha o engine: quem abriu (cmd/engine) chama Close, e é o Close
 // que garante o fsync final.
 func Run(e *storage.Engine, in io.Reader, out io.Writer) error {
-	return run(e, e, in, out)
+	return run(e, e, in, &syncWriter{s: e, w: out})
+}
+
+// syncer é o Engine.Sync: torna duráveis as escritas já aceitas pelo engine.
+// Em SyncAlways e SyncNone não faz nada; em SyncBatch dá flush + fsync.
+type syncer interface {
+	Sync() error
+}
+
+// syncWriter fica entre o bufio.Writer das respostas e o arquivo de output e
+// chama Sync antes de repassar qualquer byte. Assim nenhuma resposta chega ao
+// output antes de as operações dela estarem no disco, mesmo em SyncBatch,
+// em que o Put/Delete retorna antes do fsync (ADR-005). Como o bufio.Writer só
+// descarrega quando enche ou no fim, o custo é um fsync a cada ~64 KiB de
+// respostas, e não um por operação.
+type syncWriter struct {
+	s syncer
+	w io.Writer
+}
+
+func (sw *syncWriter) Write(p []byte) (int, error) {
+	if err := sw.s.Sync(); err != nil {
+		return 0, fmt.Errorf("fsync antes de escrever respostas: %w", err)
+	}
+	return sw.w.Write(p)
 }
 
 // run é o Run com as dependências como interfaces, para os testes.

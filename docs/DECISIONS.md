@@ -100,7 +100,9 @@ foca em correção e persistência, não em desempenho.
 **Decisão.**
 - Saem do escopo: `Dockerfile`, `scripts/crashtest.sh`, `scripts/bench.sh` e
   os experimentos do §11, SCAN e índice em memória secundária (antiga E2), e
-  compactação do log. Nenhum deles é cobrado, e cada um consumiria o pouco
+  compactação do log. (Os stubs `scripts/crashtest.sh`, `scripts/bench.sh`,
+  `cmd/gen` e `results/`, do esqueleto antigo, foram removidos em 4/12 para não
+  irem no zip; os alvos `crashtest`, `bench` e `docker` saíram do `Makefile`.) Nenhum deles é cobrado, e cada um consumiria o pouco
   tempo que resta sem melhorar a nota em correção.
 - A recuperação de crash que já existe (`Open` trunca no primeiro registro
   inválido, ADR-001/003) **foi mantida**: já está pronta e testada, e é o que
@@ -123,7 +125,7 @@ registrado como limitação.
 
 ---
 
-## ADR-005 — Política de fsync: `SyncAlways` no `engine run`, `SyncBatch` disponível no storage
+## ADR-005 — Política de fsync: `SyncBatch` (group commit) no `engine run`, com `Sync()` antes das respostas
 
 **Contexto.** Uma resposta `ok` só pode ir para o output quando a operação já
 está no disco. `SyncAlways` garante isso com um `fsync` por escrita, mas é
@@ -181,6 +183,22 @@ Windows e ~3 mil ops/s no Linux medido. Um workload oculto com milhões de
 escritas levaria minutos. Se isso virar problema, a troca descrita acima é
 local e o `SyncBatch` já está testado (mesmos testes de put/get/delete/
 reabrir/verify, teste diferencial e teste de valores grandes).
+
+**Atualização (4/12, Pessoa A): o `engine run` passou a usar `SyncBatch`.**
+Feita a troca descrita acima. O `protocol.Run` escreve as respostas por um
+`syncWriter`, entre o `bufio.Writer` de 64 KiB e o arquivo de output, que
+chama `Engine.Sync()` antes de repassar qualquer byte; se o `Sync` falhar,
+nada é escrito e o `Run` para com erro. Como o buffer só descarrega quando
+enche ou no fim, o custo é um `fsync` a cada ~64 KiB de respostas (e a cada
+`--batch-size` escritas, no storage), não um por operação. `parseSyncMode`
+mapeia `batch` (o padrão) para `SyncBatch` e repassa o `--batch-size`;
+`always` continua disponível. Medido no Linux, 49 mil operações (60% put,
+25% get, 13% delete) pelo `engine run`: `always` ≈ 6,3 s, `batch` ≈ 0,27 s,
+com saída e `data.log` idênticos byte a byte. Teste novo
+(`TestRunSyncBatchAnswersOnlyAfterSync`): com um lote enorme, para o engine
+nunca fazer `fsync` sozinho, cada escrita no output confere por fora
+(`VerifyDir`) que os puts já respondidos estão no `data.log`; sem o
+`syncWriter`, 2.563 respostas chegariam ao output com 0 registros no arquivo.
 
 ---
 
