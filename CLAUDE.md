@@ -165,7 +165,15 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     linha sem `\n`, pula linhas em branco, flush em todo caminho de saída; erro de linha ou
     `ErrValueTooLarge` vira resposta `error` e segue, erro de E/S para o `Run` com o número
     da linha). Internamente usa as interfaces `store`/`verifier`, para os testes simularem falhas
-  - [ ] A3 `engine run` · A4 ida e volta · A5 spec formal + Verify real · A6 merge
+  - [x] A3: `engine run` em `cmd/engine/main.go` — abre o input primeiro (input inexistente
+    não cria nada), `Open` e, se `ErrNotInitialized`, `Init` + `Open` (nunca apaga dados);
+    `os.Create` no output; engine e output sempre fechados, erros juntados com `errors.Join`.
+    `--sync`: `always`/`batch` → `SyncAlways` (batch ainda não existe), `none` → `SyncNone`;
+    padrão `batch` até a ADR-005. Exit 0 com respostas `error`; ≠0 só em erro fatal
+  - [ ] A4 ida e volta · A5 spec formal + Verify real · A6 merge
+- ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
+  Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
+  `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
 - [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
 - [ ] `run.sh`, `.gitattributes`, binário estático (C)
 - [ ] `tests/` + `tests/run_tests.sh` (C)
