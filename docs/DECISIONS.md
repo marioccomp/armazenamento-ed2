@@ -100,7 +100,9 @@ foca em correção e persistência, não em desempenho.
 **Decisão.**
 - Saem do escopo: `Dockerfile`, `scripts/crashtest.sh`, `scripts/bench.sh` e
   os experimentos do §11, SCAN e índice em memória secundária (antiga E2), e
-  compactação do log. Nenhum deles é cobrado, e cada um consumiria o pouco
+  compactação do log. (Os stubs `scripts/crashtest.sh`, `scripts/bench.sh`,
+  `cmd/gen` e `results/`, do esqueleto antigo, foram removidos em 4/12 para não
+  irem no zip; os alvos `crashtest`, `bench` e `docker` saíram do `Makefile`.) Nenhum deles é cobrado, e cada um consumiria o pouco
   tempo que resta sem melhorar a nota em correção.
 - A recuperação de crash que já existe (`Open` trunca no primeiro registro
   inválido, ADR-001/003) **foi mantida**: já está pronta e testada, e é o que
