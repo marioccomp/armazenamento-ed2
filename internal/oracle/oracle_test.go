@@ -20,7 +20,7 @@ func TestStore(t *testing.T) {
 	if !s.Delete(1) || s.Delete(1) {
 		t.Fatal("Delete deveria devolver true e depois false")
 	}
-	if s.Len() != 1 || len(s.Keys()) != 1 {
-		t.Fatalf("Len = %d, Keys = %v", s.Len(), s.Keys())
+	if s.Len() != 1 {
+		t.Fatalf("Len = %d, esperado 1", s.Len())
 	}
 }

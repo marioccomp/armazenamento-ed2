@@ -37,12 +37,3 @@ func (s *Store) Delete(key uint64) bool {
 func (s *Store) Len() int {
 	return len(s.m)
 }
-
-// Keys devolve as chaves, em ordem arbitrária.
-func (s *Store) Keys() []uint64 {
-	keys := make([]uint64, 0, len(s.m))
-	for k := range s.m {
-		keys = append(keys, k)
-	}
-	return keys
-}
