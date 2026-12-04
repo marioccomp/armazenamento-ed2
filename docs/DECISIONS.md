@@ -123,54 +123,64 @@ registrado como limitação.
 
 ---
 
-## ADR-005 — Política de fsync: `SyncBatch` (group commit)
+## ADR-005 — Política de fsync: `SyncAlways` no `engine run`, `SyncBatch` disponível no storage
 
-**Contexto.** `SyncAlways` faz um `fsync` por operação. A regra 3 do
-`CLAUDE.md` exige que nenhuma resposta seja escrita antes de a operação estar
-durável, mas não exige um `fsync` por operação.
+**Contexto.** Uma resposta `ok` só pode ir para o output quando a operação já
+está no disco. `SyncAlways` garante isso com um `fsync` por escrita, mas é
+lento. Medição (`go test -run TestThroughput -v ./internal/storage/`, 100 mil
+`Put` de 100 B, tempo incluindo o `Close`):
 
-**Medição** (`go test -run TestThroughput -v ./internal/storage/`, 100 mil
-`Put` de 100 B, Windows 10, disco local, tempo incluindo o `Close`):
+| Modo                          | Windows 10     | ops/s    |
+| ----------------------------- | -------------- | -------- |
+| `SyncAlways`                  | ~1 min 57 s    | ~850     |
+| `SyncBatch` (BatchSize 1024)  | ~180 ms        | ~540 mil |
+| `SyncNone` (só referência)    | ~1,0 s         | ~100 mil |
 
-| Modo                          | Tempo        | ops/s     |
-| ----------------------------- | ------------ | --------- |
-| `SyncAlways`                  | ~1 min 56 s  | ~860      |
-| `SyncBatch` (BatchSize 1024)  | ~170 ms      | ~590 mil  |
-| `SyncNone` (só referência)    | ~1,0 s       | ~98 mil   |
+No Linux a Pessoa A mediu o `engine run` inteiro com 50 mil operações:
+`--sync always` ≈ 15 s e `--sync none` ≈ 0,25 s. (`SyncNone` fica mais lento
+que `SyncBatch` no teste porque faz um `WriteAt` por operação, sem buffer.)
 
-`SyncAlways` passa muito do limite de ~10 s que nos demos para um workload
-desse tamanho. (`SyncNone` fica mais lento que `SyncBatch` porque faz um
-`WriteAt` por operação, sem buffer.)
+**Decisão.**
+- O `engine run` usa **`SyncAlways`** (`--sync always` e `--sync batch` caem
+  nele). O guia da disciplina avalia correção e persistência, não tempo, e
+  não define limite de tempo por workload.
+- O storage oferece **`SyncBatch`** (group commit), testado mas ainda não
+  usado pelo `engine run`:
+  - as escritas vão para um `bufio.Writer` de 1 MiB; a cada `BatchSize`
+    escritas (padrão 1024), em `Engine.Sync()` e em `Close`, o engine faz
+    flush + `fsync`;
+  - um `Put`/`Delete` que retorna `nil` **não está necessariamente
+    durável**: quem confirma operações para fora precisa chamar `Sync()`
+    antes;
+  - um `Get` de valor que ainda está no buffer faz flush (sem `fsync`) e lê
+    com `ReadAt`, como qualquer outro `Get`; só nesse caso troca o `RLock`
+    pelo `Lock`. `Verify` também faz flush antes de ler;
+  - valores maiores que o buffer vão direto para o arquivo, então o buffer
+    nunca segura valores grandes em RAM;
+  - o erro de E/S continua pegajoso (ADR-003).
+- `Options{}` continua `SyncAlways`.
 
-**Decisão.** Adotar `SyncBatch`:
-- As escritas vão para um `bufio.Writer` de 1 MiB sobre o arquivo. A cada
-  `BatchSize` escritas (padrão 1024), em `Engine.Sync()` e em `Close`, o
-  engine faz flush + `fsync`.
-- **Um `Put`/`Delete` que retorna `nil` em `SyncBatch` não está
-  necessariamente durável.** O protocolo deve chamar `Engine.Sync()` antes de
-  escrever no output as respostas acumuladas (SPEC §6). É isso que preserva a
-  regra 3.
-- Um `Get` de valor que ainda está no buffer faz flush (sem `fsync`) e lê do
-  arquivo com `ReadAt`, como qualquer outro `Get`. Um só caminho de leitura é
-  mais fácil de acertar que ler do buffer em memória. Só nesse caso o `Get`
-  troca o `RLock` pelo `Lock`.
-- `Verify` também faz flush antes de ler.
-- Valores maiores que o buffer vão direto para o arquivo (sem `fsync`), então
-  o buffer nunca segura valores grandes em RAM.
-- O erro de E/S continua pegajoso (ADR-003): uma falha no flush ou no `fsync`
-  derruba as escritas até reabrir, e `Sync` passa a devolver sempre esse erro.
-- `Options{}` continua `SyncAlways`, para não mudar o comportamento dos testes
-  existentes nem de quem não pedir lote explicitamente.
+**Por que o `run` não usa o `SyncBatch` ainda.** O `protocol.Run` escreve as
+respostas num `bufio.Writer` de 64 KiB, que descarrega no arquivo sozinho
+quando enche, sem chamar `Sync()`. Com `SyncBatch`, respostas `ok` poderiam
+chegar ao output antes do `fsync` das operações. Para ligar o lote basta o
+protocolo fazer `Sync()` antes de cada escrita no arquivo de output (por
+exemplo, um `io.Writer` entre o `bufio.Writer` e o arquivo que chama
+`e.Sync()` antes de repassar os bytes) e o `parseSyncMode` mapear `batch`
+para `SyncBatch`. Essa mudança é no código da Pessoa A e fica a critério
+dela.
 
-**Alternativas.** Manter `SyncAlways` (correto, mas ~2 min para 100 mil
-operações); usar `SyncNone` (rápido, mas viola a regra 3); fazer flush por
-tempo (ex.: a cada 10 ms), o que exigiria uma goroutine e deixaria o ponto de
-durabilidade não determinístico.
+**Alternativas.** Ligar o `SyncBatch` sem mexer no protocolo (viola a
+regra 3); usar `SyncNone` com `fsync` só no `Close` (garante a persistência
+após encerramento normal, mas não a ordem resposta × disco); fsync por
+tempo (exigiria uma goroutine e tornaria o ponto de durabilidade não
+determinístico).
 
-**Consequências.** A durabilidade passa a ser responsabilidade conjunta do
-engine e do protocolo: se o protocolo esquecer o `Sync`, uma resposta pode
-sair antes do `fsync`. Num crash, perdem-se no máximo as operações do lote
-corrente, que nunca foram confirmadas para fora.
+**Consequências.** O `engine run` é correto e simples, mas faz ~850 ops/s no
+Windows e ~3 mil ops/s no Linux medido. Um workload oculto com milhões de
+escritas levaria minutos. Se isso virar problema, a troca descrita acima é
+local e o `SyncBatch` já está testado (mesmos testes de put/get/delete/
+reabrir/verify, teste diferencial e teste de valores grandes).
 
 ---
 

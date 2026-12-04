@@ -159,21 +159,24 @@ Isole essas escolhas em um único lugar no código para trocar fácil.
 **Invariante:** uma resposta só é escrita no arquivo de output depois que todos os registros
 das operações até ela estão em disco com `fsync`.
 
-**Modo escolhido: `SyncBatch` (group commit)**, ver ADR-005. Medido: 100 mil `Put` de 100 B levam
-~1 min 56 s com `SyncAlways` e ~170 ms com `SyncBatch`.
+**Modo usado pelo `engine run`: `SyncAlways`** (ver ADR-005). `--sync always` e `--sync batch`
+caem nele; `--sync none` vira `SyncNone`. Medido: 100 mil `Put` de 100 B levam ~1 min 57 s com
+`SyncAlways` e ~180 ms com `SyncBatch` (Windows); no Linux, 50 mil operações pelo `engine run`
+levam ~15 s com `always`.
 
-Modos no storage (`storage.Options.Sync`) e no CLI (`--sync`):
+Modos do storage (`storage.Options.Sync`):
 
-- `SyncBatch` / `batch` (**padrão do CLI**): as escritas passam por um `bufio.Writer` de 1 MiB.
-  A cada `Options.BatchSize` escritas (`--batch-size`, padrão 1024), em `Engine.Sync()` e em `Close`,
-  o engine faz flush do buffer + `fsync` do log.
-  - Um `Put`/`Delete` que retornou sucesso **não está necessariamente durável**.
-    O protocolo chama `Engine.Sync()` e só **depois** faz flush das respostas acumuladas para o output
-    (no fim de cada lote e no fim do workload). É isso que garante a invariante.
-- `SyncAlways` / `always` (padrão de `storage.Options{}`): `fsync` a cada escrita. `Sync()` não faz nada.
-- `SyncNone` / `none`: sem `fsync` (só para medir; **nunca** o padrão).
+- `SyncAlways` (padrão de `storage.Options{}`): `fsync` a cada escrita, antes de o `Put`/`Delete`
+  retornar. `Sync()` não faz nada.
+- `SyncBatch` (group commit, disponível e testado, ainda não ligado no `engine run`): as escritas
+  passam por um `bufio.Writer` de 1 MiB. A cada `Options.BatchSize` escritas (padrão 1024), em
+  `Engine.Sync()` e em `Close`, o engine faz flush do buffer + `fsync` do log.
+  Um `Put`/`Delete` que retornou sucesso **não está necessariamente durável**: para usar este modo,
+  o protocolo precisa chamar `Engine.Sync()` antes de cada escrita no arquivo de output. Hoje o
+  `protocol.Run` não faz isso, por isso o `run` usa `SyncAlways`.
+- `SyncNone`: sem `fsync`, nem no `Close` (só para medir; **nunca** o padrão).
 
-**Leituras e buffer:** um `GET` enxerga escritas que ainda estão no buffer. Se o valor da chave
+**Leituras e buffer (`SyncBatch`):** um `GET` enxerga escritas que ainda estão no buffer. Se o valor da chave
 termina depois do fim já entregue ao sistema operacional, o `Get` faz flush do buffer (sem `fsync`)
 e lê com `ReadAt`, como sempre. Valores maiores que o buffer vão direto para o arquivo, então o
 buffer nunca segura valores grandes em RAM.
@@ -341,7 +344,7 @@ Cada item = um commit, com testes passando.
 4. [x] Testes de storage: reabrir, truncamento exaustivo por offset, lixo no fim.
 5. [x] `internal/oracle` + teste diferencial com reaberturas aleatórias.
 6. [ ] `internal/protocol` + `engine run` completo; teste de ida e volta com strings Unicode/escapes e valores grandes.
-7. [x] Group commit (`--sync batch`, `--batch-size`) respeitando a invariante do §6, com o GET enxergando o buffer (no storage: `SyncBatch` + `Engine.Sync()`; o protocolo chama `Sync` antes de escrever as respostas).
+7. [x] Group commit no storage (`SyncBatch` + `Engine.Sync()`, com o GET enxergando o buffer). O `engine run` continua em `SyncAlways` até o protocolo chamar `Sync()` antes de escrever as respostas (ADR-005).
 8. [x] `engine verify` + `Engine.Verify()` para a operação `verify` do protocolo.
 9. [ ] `cmd/gen` (gerador de workloads).
 10. [ ] `scripts/crashtest.sh` rodando ≥100 iterações sem falha.
