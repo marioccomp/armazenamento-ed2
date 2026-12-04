@@ -32,13 +32,13 @@ func TestResponseFormat(t *testing.T) {
 		{"not_found", notFoundResp(id), `{"id":7,"status":"not_found"}`},
 		{"delete existente", deleteResp(id, true), `{"id":7,"status":"ok"}`},
 		{"delete inexistente", deleteResp(id, false), `{"id":7,"status":"not_found"}`},
-		{"error", errorResp(id, "op desconhecida"), `{"id":7,"status":"error","error":"op desconhecida"}`},
-		{"error sem id", errorResp(nil, "JSON inválido"), `{"id":null,"status":"error","error":"JSON inválido"}`},
+		{"error", errorResp(id, "op desconhecida"), `{"id":7,"status":"error","message":"op desconhecida"}`},
+		{"error sem id", errorResp(nil, "JSON inválido"), `{"id":null,"status":"error","message":"JSON inválido"}`},
 		{"id string", okResp(json.RawMessage(`"x<1>"`)), `{"id":"x<1>","status":"ok"}`},
 		{"id grande", okResp(json.RawMessage("18446744073709551616")), `{"id":18446744073709551616,"status":"ok"}`},
 		{"verify ok", verifyResp(id, VerifyReport{OK: true}), `{"id":7,"status":"ok"}`},
-		{"verify falhou", verifyResp(id, VerifyReport{Err: "CRC divergente"}), `{"id":7,"status":"error","error":"CRC divergente"}`},
-		{"verify falhou sem mensagem", verifyResp(id, VerifyReport{}), `{"id":7,"status":"error","error":"verificação falhou"}`},
+		{"verify falhou", verifyResp(id, VerifyReport{Err: "CRC divergente"}), `{"id":7,"status":"error","message":"CRC divergente"}`},
+		{"verify falhou sem mensagem", verifyResp(id, VerifyReport{}), `{"id":7,"status":"error","message":"verificação falhou"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

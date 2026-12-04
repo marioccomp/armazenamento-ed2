@@ -117,11 +117,13 @@ confirmado pela especificação formal.
   workload segue, sem alterar o estado. Erro de E/S (engine, leitura do input,
   escrita do output) interrompe o `Run`, que antes descarrega as respostas já
   geradas; a CLI sai com código 1.
-- **Saída** com structs na ordem `id, status, value, error`, `omitempty`,
+- **Saída** com structs na ordem `id, status, value, message`, `omitempty`,
   `value *string` (o `""` precisa aparecer no get) e `SetEscapeHTML(false)`,
   sobre um `bufio.Writer` com `Flush` em todo caminho de saída.
-- Todas as hipóteses de formato ainda não confirmadas ficam em
-  `internal/protocol/format.go`.
+- Todas as escolhas de formato ficam em `internal/protocol/format.go`. O guia da
+  disciplina confirmou o erro como `{"id":N,"status":"error","message":"..."}`
+  (SPEC §12); `delete` de chave inexistente (`not_found`) e `id` ilegível (`null`)
+  continuam sendo escolhas nossas.
 - **`engine run`** abre o input primeiro (input inexistente não cria nada), faz
   `Open` e, se o diretório não estiver inicializado, `Init` + `Open` (nunca
   apaga dados), e sempre fecha engine e output, juntando os erros. Exit 0 mesmo
