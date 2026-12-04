@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,8 +84,8 @@ func TestVerifyDirTailGarbageIsReadOnly(t *testing.T) {
 	writeLog(t, dir, b)
 
 	got := mustVerifyDir(t, dir)
-	if got.OK || got.Error == "" {
-		t.Fatalf("lixo no fim deveria dar OK = false com Error: %+v", got)
+	if got.OK || !strings.Contains(got.Error, fmt.Sprintf("offset %d", valid)) || !strings.Contains(got.Error, "5 bytes") {
+		t.Fatalf("lixo no fim deveria dar OK = false citando offset e bytes: %+v", got)
 	}
 	if got.ValidBytes != valid || got.FileBytes != int64(len(b)) || got.TailGarbageBytes != 5 {
 		t.Fatalf("tamanhos incorretos: %+v (válido %d, arquivo %d)", got, valid, len(b))
@@ -106,8 +107,8 @@ func TestVerifyDirMidLogCorruption(t *testing.T) {
 	writeLog(t, dir, b)
 
 	got := mustVerifyDir(t, dir)
-	if got.OK || got.Error == "" {
-		t.Fatalf("corrupção no meio deveria dar OK = false: %+v", got)
+	if got.OK || !strings.Contains(got.Error, record.ErrChecksum.Error()) {
+		t.Fatalf("corrupção no meio deveria dar OK = false por CRC: %+v", got)
 	}
 	if got.ValidBytes != second || got.Records != 1 || got.TailGarbageBytes != int64(len(b))-second {
 		t.Fatalf("varredura deveria parar no segundo registro: %+v", got)
@@ -127,7 +128,7 @@ func TestVerifyDirBadHeader(t *testing.T) {
 			dir := t.TempDir()
 			writeLog(t, dir, content)
 			got := mustVerifyDir(t, dir)
-			if got.OK || got.Error == "" {
+			if got.OK || !strings.Contains(got.Error, "cabeçalho") {
 				t.Fatalf("cabeçalho inválido deveria dar OK = false: %+v", got)
 			}
 			if got.FileBytes != int64(len(content)) {
@@ -216,20 +217,25 @@ func TestEngineVerifyClosed(t *testing.T) {
 
 // O índice em memória é adulterado por dentro: Verify tem que perceber.
 func TestEngineVerifyDetectsIndexMismatch(t *testing.T) {
-	tamper := map[string]func(e *Engine){
-		"chave a mais":   func(e *Engine) { e.index[99] = location{offset: fileHeaderSize + record.HeaderSize} },
-		"chave a menos":  func(e *Engine) { delete(e.index, 4) },
-		"offset errado":  func(e *Engine) { l := e.index[4]; l.offset++; e.index[4] = l },
-		"tamanho errado": func(e *Engine) { l := e.index[2]; l.size--; e.index[2] = l },
-		"fim errado":     func(e *Engine) { e.end -= 3 },
+	tamper := []struct {
+		name string
+		f    func(e *Engine)
+		msg  string // trecho esperado em Error
+	}{
+		{"chave a mais", func(e *Engine) { e.index[99] = location{offset: fileHeaderSize + record.HeaderSize} }, "índice tem 3 chaves"},
+		{"chave a menos", func(e *Engine) { delete(e.index, 4) }, "índice tem 1 chaves"},
+		{"offset errado", func(e *Engine) { l := e.index[4]; l.offset++; e.index[4] = l }, "chave 4"},
+		{"tamanho errado", func(e *Engine) { l := e.index[2]; l.size--; e.index[2] = l }, "chave 2"},
+		{"fim adiantado", func(e *Engine) { e.end += 3 }, "diverge do fim esperado"},
+		{"fim atrasado", func(e *Engine) { e.end -= 3 }, record.ErrTruncated.Error()},
 	}
-	for name, f := range tamper {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tamper {
+		t.Run(tt.name, func(t *testing.T) {
 			e := mustOpen(t, buildMixedLog(t))
-			f(e)
+			tt.f(e)
 			got := mustVerify(t, e)
-			if got.OK || got.Error == "" {
-				t.Fatalf("Verify deveria detectar a divergência: %+v", got)
+			if got.OK || !strings.Contains(got.Error, tt.msg) {
+				t.Fatalf("Verify deveria detectar a divergência (%q): %+v", tt.msg, got)
 			}
 		})
 	}
