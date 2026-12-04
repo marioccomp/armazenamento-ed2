@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"unicode/utf8"
 )
 
 // opKind é a operação pedida numa linha do workload.
@@ -84,6 +85,15 @@ func decodeLine(line []byte) (command, error) {
 		return command{}, &requestError{Msg: "JSON inválido: " + jsonErrMsg(err)}
 	}
 	id := h.ID
+	// UTF-8 inválido: o encoding/json aceitaria a linha e trocaria cada byte
+	// inválido por U+FFFD em silêncio, e o put responderia ok guardando um
+	// valor diferente do recebido. Ver a decisão acima de loneSurrogate.
+	if !utf8.Valid(line) {
+		if !utf8.Valid(id) {
+			id = nil // ecoar o id cru levaria os bytes inválidos para a saída
+		}
+		return command{}, &requestError{ID: id, Msg: "linha contém bytes que não são UTF-8 válido"}
+	}
 	if isNull(id) {
 		return command{}, &requestError{Msg: "campo id ausente"}
 	}
@@ -133,6 +143,9 @@ func decodeLine(line []byte) (command, error) {
 		if isNull(r.Value) {
 			return fail("campo value ausente na op put")
 		}
+		if esc, bad := loneSurrogate(r.Value); bad {
+			return fail("campo value contém o escape %s, um surrogate UTF-16 sem par, que não tem representação em UTF-8", esc)
+		}
 		v, ok := decodeString(r.Value)
 		if !ok {
 			return fail("campo value deve ser string")
@@ -164,6 +177,67 @@ func parseKey(raw json.RawMessage) (uint64, error) {
 		return 0, fmt.Errorf("campo key inválido (%s)", raw)
 	}
 	return k, nil
+}
+
+// Decisão sobre UTF-8 (etapa A4): o value é guardado como os bytes UTF-8 da
+// string recebida, exatamente como recebidos (docs/SPEC.md §4.3), e o get
+// devolve o mesmo texto. Duas entradas não têm como cumprir isso, e o
+// encoding/json as aceitaria trocando o trecho por U+FFFD sem avisar:
+//
+//   - bytes que não são UTF-8 válido em qualquer ponto da linha (JSON precisa
+//     ser UTF-8, RFC 8259 §8.1): a linha inteira vira resposta error;
+//   - escape \uD800–\uDFFF sem o par (surrogate isolado; o JSON aceita, mas o
+//     texto não existe em UTF-8): o put vira resposta error.
+//
+// Nos dois casos nada é gravado e o processamento segue. A alternativa seria
+// aceitar e trocar por U+FFFD (comportamento padrão do Go), mas aí o put
+// responderia ok e o get devolveria outro valor. Pares de surrogates válidos
+// (ex.: "\ud83d\ude00", como o json.dumps do Python escreve emojis) são
+// aceitos normalmente. No id e no op não há checagem extra: um id com
+// surrogate isolado é ecoado cru (como texto ASCII, válido na saída) e um op
+// assim cai em "op desconhecida".
+
+// loneSurrogate procura, no texto cru de uma string JSON, um escape \uXXXX de
+// surrogate UTF-16 que não forma par (alto sem baixo logo depois, ou baixo
+// sozinho). Devolve o escape encontrado.
+func loneSurrogate(raw json.RawMessage) (string, bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' || i+1 >= len(raw) {
+			continue
+		}
+		if raw[i+1] != 'u' {
+			i++ // pula o caractere escapado (inclusive \\, que não inicia escape)
+			continue
+		}
+		r1, ok := hexEscape(raw, i)
+		if !ok {
+			continue // não acontece: a sintaxe já foi validada
+		}
+		switch {
+		case r1 >= 0xDC00 && r1 <= 0xDFFF: // baixo sozinho
+			return string(raw[i : i+6]), true
+		case r1 >= 0xD800 && r1 <= 0xDBFF: // alto: precisa de um baixo em seguida
+			r2, ok := hexEscape(raw, i+6)
+			if !ok || r2 < 0xDC00 || r2 > 0xDFFF {
+				return string(raw[i : i+6]), true
+			}
+			i += 6 // o par inteiro
+		}
+		i += 5 // o resto deste \uXXXX
+	}
+	return "", false
+}
+
+// hexEscape lê o escape \uXXXX que começa em raw[i].
+func hexEscape(raw []byte, i int) (rune, bool) {
+	if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return rune(v), true
 }
 
 // decodeString decodifica um valor JSON que precisa ser string.

@@ -170,7 +170,13 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     `os.Create` no output; engine e output sempre fechados, erros juntados com `errors.Join`.
     `--sync`: `always`/`batch` → `SyncAlways` (batch ainda não existe), `none` → `SyncNone`;
     padrão `batch` até a ADR-005. Exit 0 com respostas `error`; ≠0 só em erro fatal
-  - [ ] A4 ida e volta · A5 spec formal + Verify real · A6 merge
+  - [x] A4: `roundtrip_test.go` — put/get pelo `Run` com Unicode, emoji, CJK, controles,
+    `\u0000`, `<>&`, U+2028, escrito de três jeitos (Go, ASCII estilo `json.dumps`, UTF-8 cru),
+    500 strings aleatórias, valores de 8 MiB e 3 MiB (com reabertura) e ordem dos campos.
+    **Decisão:** linha com bytes UTF-8 inválidos e `value` com surrogate `\uD800–\uDFFF` sem par
+    viram resposta `error` (nada é gravado), em vez da troca silenciosa por U+FFFD do Go;
+    pares de surrogates são aceitos. Detalhes em `decode.go`
+  - [ ] A5 spec formal + Verify real · A6 merge
 - ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
   Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
   `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)

@@ -29,6 +29,11 @@ func TestDecodeLineOK(t *testing.T) {
 		{"id grande ecoado como veio", `{"id":123456789012345678901234567890,"op":"get","key":1}`, `123456789012345678901234567890`, opGet, 1, ""},
 		{"ordem dos campos livre", `{"value":"v","key":2,"op":"put","id":10}`, `10`, opPut, 2, "v"},
 		{"campo extra ignorado", `{"id":11,"op":"get","key":1,"extra":[1,2]}`, `11`, opGet, 1, ""},
+		{"par de surrogates", `{"id":13,"op":"put","key":1,"value":"\ud83d\ude00\uD83D\uDE00"}`, `13`, opPut, 1, "😀😀"},
+		{"barra escapada antes de u não é escape", `{"id":14,"op":"put","key":1,"value":"\\ud800\\\\udc00"}`, `14`, opPut, 1, `\ud800\\udc00`},
+		{"U+FFFD legítimo", `{"id":15,"op":"put","key":1,"value":"\ufffd�"}`, `15`, opPut, 1, "��"},
+		{"UTF-8 cru", `{"id":16,"op":"put","key":1,"value":"日本 😀"}`, `16`, opPut, 1, "日本 😀"},
+		{"surrogate isolado no id é ecoado", `{"id":"\ud800","op":"get","key":1}`, `"\ud800"`, opGet, 1, ""},
 		{"espaços e \\r em volta", "  {\"id\":12,\"op\":\"get\",\"key\":1}\r\n", `12`, opGet, 1, ""},
 	}
 	for _, tt := range tests {
@@ -89,6 +94,19 @@ func TestDecodeLineErrors(t *testing.T) {
 		{"id ausente", `{"op":"get","key":1}`, ``, "id ausente"},
 		{"id null", `{"id":null,"op":"get","key":1}`, ``, "id ausente"},
 		{"id objeto", `{"id":{"a":1},"op":"get","key":1}`, `{"a":1}`, "id deve ser"},
+
+		// UTF-8.
+		{"byte inválido no value", "{\"id\":4,\"op\":\"put\",\"key\":1,\"value\":\"a\xffb\"}", `4`, "UTF-8"},
+		{"UTF-8 truncado no value", "{\"id\":4,\"op\":\"put\",\"key\":1,\"value\":\"\xc3\"}", `4`, "UTF-8"},
+		{"surrogate codificado em UTF-8", "{\"id\":4,\"op\":\"put\",\"key\":1,\"value\":\"\xed\xa0\x80\"}", `4`, "UTF-8"},
+		{"byte inválido num campo extra", "{\"id\":4,\"op\":\"get\",\"key\":1,\"x\":\"\xff\"}", `4`, "UTF-8"},
+		{"byte inválido no id", "{\"id\":\"\xff\",\"op\":\"get\",\"key\":1}", ``, "UTF-8"},
+		{"surrogate alto sozinho", `{"id":5,"op":"put","key":1,"value":"a\ud800b"}`, `5`, `\ud800`},
+		{"surrogate alto no fim", `{"id":5,"op":"put","key":1,"value":"a\uD800"}`, `5`, `\uD800`},
+		{"surrogate baixo sozinho", `{"id":5,"op":"put","key":1,"value":"\udc00"}`, `5`, `\udc00`},
+		{"par invertido", `{"id":5,"op":"put","key":1,"value":"\ude00\ud83d"}`, `5`, `\ude00`},
+		{"dois altos seguidos", `{"id":5,"op":"put","key":1,"value":"\ud83d\ud83d\ude00"}`, `5`, "sem par"},
+		{"alto seguido de escape comum", `{"id":5,"op":"put","key":1,"value":"\ud83d\n"}`, `5`, "sem par"},
 
 		// Linha.
 		{"linha vazia", ``, ``, "linha vazia"},
