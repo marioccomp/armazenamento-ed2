@@ -222,7 +222,8 @@ func (e *Engine) recover() error {
 		if !errors.Is(res.stop, record.ErrTruncated) {
 			e.corrupt = fmt.Errorf("%w: registro inválido no offset %d (%d bytes até o fim do log): %v",
 				ErrCorrupted, res.validEnd, garbage, res.stop)
-			e.opts.Logf("%v; arquivo preservado, operações serão recusadas", e.corrupt)
+			e.opts.Logf("data.log corrompido: registro inválido no offset %d (%d bytes até o fim do log): %v; arquivo preservado, operações serão recusadas",
+				res.validEnd, garbage, res.stop)
 			return nil
 		}
 		e.opts.Logf("descartando %d bytes no fim do log (offset %d: %v)", garbage, res.validEnd, res.stop)
