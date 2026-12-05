@@ -195,12 +195,18 @@ buffer nunca segura valores grandes em RAM.
    - valor incompleto → parar;
    - CRC divergente → parar;
    - caso contrário, aplicar no índice (PUT insere/atualiza, DELETE remove).
-3. Se sobrar algo depois do último registro válido: logar em stderr quantos bytes foram descartados,
-   `Truncate` para o fim válido e `fsync`.
+3. Se sobrar algo depois do último registro válido:
+   - **registro incompleto** (cabeçalho ou valor termina depois do fim do arquivo), que é o que um crash
+     deixa: logar em stderr quantos bytes foram descartados, `Truncate` para o fim válido e `fsync`;
+   - **qualquer outro registro inválido** (CRC divergente, `type` inválido, `vlen > MaxValueSize`): é
+     corrupção, não crash. Nada é truncado. O engine abre em **modo corrompido**: `Put`, `Get` e
+     `Delete` devolvem `storage.ErrCorrupted` (com offset e motivo), o protocolo responde `error` para
+     essas ops e para o `verify`, e o `engine verify` continua apontando o problema (ADR-008).
 
-> Decisão consciente: parar no **primeiro** registro inválido. Isso é correto para o crash
-> (só o último registro pode estar parcial). Corrupção no _meio_ do arquivo, como bit flip de disco,
-> faria descartar dados válidos posteriores. Isso fica documentado como limitação, e `verify` serve para detectar.
+> Decisão consciente: parar no **primeiro** registro inválido. A versão anterior truncava em qualquer
+> caso, e um byte trocado no meio do arquivo apagava registros válidos posteriores e fazia o `get`
+> devolver valores antigos (achado da Pessoa C em 5/12). Como o índice só conhece o que vem antes do
+> problema, o modo corrompido prefere recusar a responder a arriscar uma resposta errada.
 
 ### `verify` (somente leitura)
 

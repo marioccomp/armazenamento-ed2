@@ -63,7 +63,12 @@ func (e *Engine) Verify() (VerifyReport, error) {
 
 	// Só até e.end: o que estiver além disso (ex.: escrita parcial depois de
 	// uma falha de E/S) não faz parte do estado do engine e aparece como lixo.
+	// Em modo corrompido vai até o fim do arquivo, para relatar o registro
+	// inválido que o Open encontrou.
 	limit := min(size, e.end)
+	if e.corrupt != nil {
+		limit, st = size, nil
+	}
 	full := st == nil || st.end > limit // arquivo encolheu: não dá para confiar no que foi visto
 	if full {
 		st = &verifyState{end: fileHeaderSize, live: make(map[uint64]location)}
