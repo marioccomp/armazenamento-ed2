@@ -9,3 +9,7 @@ Makefile text eol=lf
 
 *.pdf binary
 *.zip binary
+
+# Fica no repositório, mas não vai no zip de entrega (git archive, scripts/package.sh):
+# é o enunciado antigo, de três entregas, substituído pelo guia oficial.
+docs/ENUNCIADO.md export-ignore
