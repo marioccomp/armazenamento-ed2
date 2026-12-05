@@ -314,6 +314,16 @@ básica dos arquivos persistentes", tanto no protocolo quanto em
   engine nunca reescreve bytes já gravados. Qualquer resultado que não seja
   OK, ou um arquivo menor que o já conferido, descarta esse estado e a
   chamada seguinte volta a ser completa. O `VerifyDir` é sempre completo.
+- **Corrupção encontrada no `Open` não é truncada.** Só um registro que
+  termina depois do fim do arquivo (o que um crash deixa) é truncado. CRC
+  divergente, tipo ou tamanho inválido deixam o engine em modo corrompido:
+  nada é escrito, `Put`/`Get`/`Delete` devolvem `ErrCorrupted`, o protocolo
+  responde `error` com o motivo para essas ops e para o `verify`, e o
+  `Verify` lê até o fim do arquivo para relatar o registro inválido. Antes,
+  o `Open` truncava em qualquer caso: com um byte trocado no meio do log, o
+  `run` apagava registros válidos, o `verify` respondia `ok` e o `get`
+  devolvia o valor antigo (achado da Pessoa C). Recusar responder é pior
+  para a disponibilidade, mas nunca dá resposta errada.
 - Corrupção vai em `ok = false` + `error`. O `error` de retorno do Go só
   existe para falha de E/S (ou `ErrNotInitialized`/`ErrClosed`).
 - **Somente leitura:** nunca trunca nem escreve. A única ação em `Verify` é o
@@ -333,6 +343,9 @@ log inteiro em toda op `verify`, que foi a primeira versão: num log de 28 MB,
   contagem nem checksum global do arquivo.
 - Registros válidos depois do primeiro inválido não são examinados (a
   varredura para no primeiro problema, como a recuperação).
+- Um arquivo cortado no meio de um registro, ou um bit trocado no `vlen` do
+  último registro que o faça passar do fim do arquivo, é indistinguível de
+  uma escrita interrompida por crash: o `Open` trunca esse último registro.
 - Um bit flip que por acaso mantenha o CRC32-C válido (probabilidade ~2⁻³²
   por registro corrompido).
 - Depois da primeira op `verify` de um processo, um byte já conferido que

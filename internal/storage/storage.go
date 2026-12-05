@@ -24,6 +24,10 @@ var (
 	ErrNotInitialized = errors.New("storage: diretório de dados não inicializado")
 	// ErrClosed: operação depois de Close.
 	ErrClosed = errors.New("storage: engine fechado")
+	// ErrCorrupted: o Open achou um registro inválido que não é o fim
+	// incompleto de um crash. O arquivo é preservado e Put, Get e Delete
+	// passam a devolver este erro (envolvido, com o offset e o motivo).
+	ErrCorrupted = errors.New("storage: data.log corrompido")
 )
 
 // SyncMode define quando o log recebe fsync (docs/SPEC.md §6).
@@ -90,6 +94,12 @@ type Engine struct {
 	// passa a recusar escritas (só Close resolve).
 	err    error
 	closed bool
+
+	// corrupt é não nil quando o Open achou corrupção que não é o fim de um
+	// crash (ver recover). Nesse modo nada é truncado nem escrito, e Put,
+	// Get e Delete devolvem corrupt: o índice só conhece os registros antes
+	// do problema, então responder por ele poderia devolver valor antigo.
+	corrupt error
 }
 
 // Init cria dir (se preciso) e um data.log vazio com cabeçalho, de forma
@@ -134,9 +144,10 @@ func Init(dir string) error {
 	return syncDir(dir)
 }
 
-// Open abre o engine em dir e recupera o estado: valida o cabeçalho, percorre
-// o log reconstruindo o índice e trunca o fim no primeiro registro inválido
-// (docs/SPEC.md §7).
+// Open abre o engine em dir e recupera o estado: valida o cabeçalho e percorre
+// o log reconstruindo o índice. Um registro incompleto no fim do arquivo (o
+// que um crash deixa) é truncado; qualquer outro registro inválido deixa o
+// engine em modo corrompido, sem truncar nada (docs/SPEC.md §7).
 func Open(dir string, opts Options) (*Engine, error) {
 	if opts.Logf == nil {
 		logger := log.New(os.Stderr, "storage: ", 0)
@@ -204,6 +215,16 @@ func (e *Engine) recover() error {
 	e.end = res.validEnd
 
 	if garbage := size - res.validEnd; garbage > 0 {
+		// Só um registro que termina depois do fim do arquivo é tratado como
+		// escrita interrompida. CRC divergente, tipo ou tamanho inválido não
+		// são o que um crash deixa: truncar ali apagaria registros válidos
+		// que vêm depois e faria o engine responder com valores antigos.
+		if !errors.Is(res.stop, record.ErrTruncated) {
+			e.corrupt = fmt.Errorf("%w: registro inválido no offset %d (%d bytes até o fim do log): %v",
+				ErrCorrupted, res.validEnd, garbage, res.stop)
+			e.opts.Logf("%v; arquivo preservado, operações serão recusadas", e.corrupt)
+			return nil
+		}
 		e.opts.Logf("descartando %d bytes no fim do log (offset %d: %v)", garbage, res.validEnd, res.stop)
 		if err := e.f.Truncate(res.validEnd); err != nil {
 			return fmt.Errorf("storage: truncando log: %w", err)
@@ -260,6 +281,9 @@ func (e *Engine) get(key uint64) ([]byte, bool, error) {
 	if e.closed {
 		return nil, false, ErrClosed
 	}
+	if e.corrupt != nil {
+		return nil, false, e.corrupt
+	}
 	loc, ok := e.index[key]
 	if !ok {
 		return nil, false, nil
@@ -280,6 +304,9 @@ func (e *Engine) Delete(key uint64) (bool, error) {
 	defer e.mu.Unlock()
 	if e.closed {
 		return false, ErrClosed
+	}
+	if e.corrupt != nil {
+		return false, e.corrupt
 	}
 	if _, ok := e.index[key]; !ok {
 		return false, nil
@@ -380,6 +407,9 @@ func (e *Engine) append(r record.Record) (int64, error) {
 	}
 	if e.err != nil {
 		return 0, e.err
+	}
+	if e.corrupt != nil {
+		return 0, e.corrupt
 	}
 	buf, err := record.Append(e.buf[:0], r)
 	if err != nil {

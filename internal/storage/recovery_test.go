@@ -195,11 +195,53 @@ func TestTruncateAtEveryOffset(t *testing.T) {
 	}
 }
 
-// Lixo de vários tipos depois de um log válido é descartado sem perder nada.
-func TestGarbageTailDiscarded(t *testing.T) {
+// checkCorrupted confere o modo corrompido: Open funciona, o arquivo fica
+// igual a want, Put/Get/Delete devolvem ErrCorrupted e Verify aponta o
+// registro inválido em badOffset.
+func checkCorrupted(t *testing.T, dir string, want []byte, badOffset int64) {
+	t.Helper()
+	var logs []string
+	e, err := openQuiet(t, dir, &logs)
+	if err != nil {
+		t.Fatalf("Open em modo corrompido não deveria falhar: %v", err)
+	}
+	defer e.Close()
+	if len(logs) != 1 || !strings.Contains(logs[0], "arquivo preservado") {
+		t.Fatalf("diagnóstico inesperado: %q", logs)
+	}
+	if _, _, err := e.Get(0); !errors.Is(err, ErrCorrupted) {
+		t.Fatalf("Get = %v, esperado ErrCorrupted", err)
+	}
+	if err := e.Put(0, []byte("x")); !errors.Is(err, ErrCorrupted) {
+		t.Fatalf("Put = %v, esperado ErrCorrupted", err)
+	}
+	if _, err := e.Delete(12345); !errors.Is(err, ErrCorrupted) {
+		t.Fatalf("Delete de chave ausente = %v, esperado ErrCorrupted", err)
+	}
+	r, err := e.Verify()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.OK || r.ValidBytes != badOffset || r.FileBytes != int64(len(want)) {
+		t.Fatalf("Verify = %+v, esperado registro inválido no offset %d", r, badOffset)
+	}
+	if err := e.Sync(); err != nil {
+		t.Fatalf("Sync em modo corrompido não deveria falhar (o protocolo chama antes de responder): %v", err)
+	}
+	e.Close()
+	if got := readLog(t, dir); !bytes.Equal(got, want) {
+		t.Fatalf("o arquivo corrompido foi modificado: %d bytes, esperado %d", len(got), len(want))
+	}
+}
+
+// Lixo depois de um log válido: um registro incompleto no fim (o que um crash
+// deixa) é truncado sem perder nada; qualquer outro lixo deixa o engine em
+// modo corrompido, sem truncar.
+func TestGarbageTail(t *testing.T) {
 	h := buildHistory(t, 10, 30)
 	full := h.bytes(t)
 	final := h.states[len(h.states)-1]
+	validEnd := int64(len(full))
 
 	validRec, _ := record.Append(nil, record.Record{Key: 1, Type: record.TypePut, Value: []byte("fantasma")})
 	badCRC := bytes.Clone(validRec)
@@ -207,24 +249,21 @@ func TestGarbageTailDiscarded(t *testing.T) {
 	hugeVLen := bytes.Clone(validRec[:record.HeaderSize])
 	copy(hugeVLen[13:], []byte{0xff, 0xff, 0xff, 0x7f})
 
-	garbages := map[string][]byte{
-		"zeros":                 make([]byte, 100),
-		"0xff":                  bytes.Repeat([]byte{0xff}, 100),
+	truncated := map[string][]byte{
 		"1 byte":                {0x01},
-		"registro com CRC ruim": badCRC,
-		"vlen enorme":           hugeVLen,
+		"cabeçalho pela metade": validRec[:record.HeaderSize/2],
 		"registro sem o fim":    validRec[:len(validRec)-1],
 	}
-	rng := rand.New(rand.NewSource(42))
-	for i := 0; i < 50; i++ {
-		g := make([]byte, 1+rng.Intn(300))
-		rng.Read(g)
-		garbages[fmt.Sprintf("aleatório %d", i)] = g
+	corrupted := map[string][]byte{
+		"zeros":                 make([]byte, 100),
+		"0xff":                  bytes.Repeat([]byte{0xff}, 100),
+		"registro com CRC ruim": badCRC,
+		"vlen enorme":           hugeVLen,
 	}
 
 	dir := t.TempDir()
-	for name, g := range garbages {
-		t.Run(name, func(t *testing.T) {
+	for name, g := range truncated {
+		t.Run("trunca/"+name, func(t *testing.T) {
 			writeLog(t, dir, append(bytes.Clone(full), g...))
 			var logs []string
 			e, err := openQuiet(t, dir, &logs)
@@ -233,8 +272,8 @@ func TestGarbageTailDiscarded(t *testing.T) {
 			}
 			checkState(t, e, final)
 			e.Close()
-			if got := fileSize(t, dir); got != int64(len(full)) {
-				t.Fatalf("tamanho = %d, esperado %d", got, len(full))
+			if got := fileSize(t, dir); got != validEnd {
+				t.Fatalf("tamanho = %d, esperado %d", got, validEnd)
 			}
 			if len(logs) != 1 || !strings.Contains(logs[0], fmt.Sprintf("descartando %d bytes", len(g))) {
 				t.Fatalf("diagnóstico inesperado: %q", logs)
@@ -253,30 +292,64 @@ func TestGarbageTailDiscarded(t *testing.T) {
 			}
 		})
 	}
-}
+	for name, g := range corrupted {
+		t.Run("corrompido/"+name, func(t *testing.T) {
+			b := append(bytes.Clone(full), g...)
+			writeLog(t, dir, b)
+			checkCorrupted(t, dir, b, validEnd)
+			checkCorrupted(t, dir, b, validEnd) // reabrir não muda nada
+		})
+	}
 
-// Limitação documentada (SPEC §7): corrupção no meio do log descarta o
-// registro corrompido e todos os seguintes, mesmo os válidos.
-func TestMidLogCorruptionKeepsPrefix(t *testing.T) {
-	h := buildHistory(t, 20, 20)
-	full := h.bytes(t)
-	dir := t.TempDir()
-
-	for op := 1; op < len(h.ends); op++ {
-		start, end := h.ends[op-1], h.ends[op]
-		b := bytes.Clone(full)
-		b[(start+end)/2] ^= 0x10 // um bit no meio do registro da operação op
-
+	// Lixo aleatório: qualquer que seja o caso, nunca uma resposta errada.
+	rng := rand.New(rand.NewSource(42))
+	for i := 0; i < 50; i++ {
+		g := make([]byte, 1+rng.Intn(300))
+		rng.Read(g)
+		b := append(bytes.Clone(full), g...)
 		writeLog(t, dir, b)
 		var logs []string
 		e, err := openQuiet(t, dir, &logs)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkState(t, e, h.states[op-1])
+		if e.corrupt != nil {
+			e.Close()
+			checkCorrupted(t, dir, b, validEnd)
+			continue
+		}
+		checkState(t, e, final)
 		e.Close()
-		if got := fileSize(t, dir); got != start {
-			t.Fatalf("op %d: tamanho = %d, esperado %d", op, got, start)
+		if got := fileSize(t, dir); got != validEnd {
+			t.Fatalf("aleatório %d: tamanho = %d, esperado %d", i, got, validEnd)
+		}
+	}
+}
+
+// Corrupção no meio do log (SPEC §7): nada é truncado, os registros válidos
+// depois do problema continuam no arquivo e o engine recusa responder, em vez
+// de responder com valores antigos.
+func TestMidLogCorruptionIsPreserved(t *testing.T) {
+	h := buildHistory(t, 20, 20)
+	full := h.bytes(t)
+	dir := t.TempDir()
+
+	for op := 1; op < len(h.ends); op++ {
+		start, end := h.ends[op-1], h.ends[op]
+		for name, off := range map[string]int64{
+			"crc":   start,                     // campo CRC do registro
+			"tipo":  start + 12,                // byte do tipo
+			"valor": start + record.HeaderSize, // primeiro byte do valor (se houver)
+		} {
+			if off >= end {
+				continue // registro sem valor
+			}
+			b := bytes.Clone(full)
+			b[off] ^= 0x10
+			writeLog(t, dir, b)
+			t.Run(fmt.Sprintf("op %d/%s", op, name), func(t *testing.T) {
+				checkCorrupted(t, dir, b, start)
+			})
 		}
 	}
 }
