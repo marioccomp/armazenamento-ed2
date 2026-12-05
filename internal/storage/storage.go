@@ -4,6 +4,7 @@
 package storage
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -33,11 +34,27 @@ const (
 	SyncAlways SyncMode = iota
 	// SyncNone nunca faz fsync. Só serve para medir o custo do fsync.
 	SyncNone
+	// SyncBatch (group commit) acumula as escritas num buffer em memória e
+	// faz flush + fsync a cada BatchSize escritas, em Sync e em Close. Um
+	// Put/Delete que retorna com sucesso NÃO está necessariamente durável:
+	// quem confirma operações para fora precisa chamar Sync antes (ADR-005).
+	SyncBatch
 )
+
+// DefaultBatchSize é o BatchSize usado quando Options.BatchSize <= 0.
+const DefaultBatchSize = 1024
+
+// writeBufferSize é o tamanho do buffer de escrita em SyncBatch. Valores
+// maiores que ele vão direto para o arquivo (sem fsync), para que o buffer
+// não segure valores grandes em RAM.
+const writeBufferSize = 1 << 20
 
 // Options configura o Engine. O valor zero é válido (SyncAlways, logs em stderr).
 type Options struct {
 	Sync SyncMode
+	// BatchSize é o número de escritas entre fsyncs em SyncBatch.
+	// Se <= 0, usa DefaultBatchSize. Ignorado nos outros modos.
+	BatchSize int
 	// Logf recebe diagnósticos (ex.: bytes descartados na recuperação).
 	// Se nil, usa log em stderr.
 	Logf func(format string, args ...any)
@@ -54,8 +71,15 @@ type Engine struct {
 	f     *os.File
 	opts  Options
 	index map[uint64]location
-	end   int64  // fim do último registro válido; próxima escrita vai aqui
+	end   int64  // fim lógico do log (inclui o que está no buffer); próxima escrita vai aqui
 	buf   []byte // buffer de codificação reutilizado (protegido por mu)
+
+	// Só em SyncBatch: as escritas passam por w, que grava em fw.off.
+	// fw.off é o fim do que já foi entregue ao sistema operacional
+	// (fw.off <= end); o que está entre fw.off e end ainda está em w.
+	w        *bufio.Writer
+	fw       *offsetWriter
+	unsynced int // escritas desde o último fsync
 
 	// err é o primeiro erro de E/S na escrita. Depois de uma falha de write
 	// ou fsync não dá para saber o que chegou ao disco, então o engine
@@ -129,7 +153,27 @@ func Open(dir string, opts Options) (*Engine, error) {
 		f.Close()
 		return nil, err
 	}
+	if opts.Sync == SyncBatch {
+		if e.opts.BatchSize <= 0 {
+			e.opts.BatchSize = DefaultBatchSize
+		}
+		e.fw = &offsetWriter{f: f, off: e.end}
+		e.w = bufio.NewWriterSize(e.fw, writeBufferSize)
+	}
 	return e, nil
+}
+
+// offsetWriter é um io.Writer que grava no arquivo a partir de off com
+// WriteAt, avançando off. Usado sob o bufio.Writer de SyncBatch.
+type offsetWriter struct {
+	f   *os.File
+	off int64
+}
+
+func (w *offsetWriter) Write(p []byte) (int, error) {
+	n, err := w.f.WriteAt(p, w.off)
+	w.off += int64(n)
+	return n, err
 }
 
 func (e *Engine) recover() error {
@@ -180,15 +224,44 @@ func (e *Engine) Put(key uint64, value []byte) error {
 }
 
 // Get devolve uma cópia do valor de key e se ela existe.
+//
+// Em SyncBatch, se o valor ainda estiver no buffer de escrita, Get faz flush
+// do buffer (sem fsync) e lê do arquivo: o caminho de leitura é sempre o
+// mesmo ReadAt. Só nesse caso o RLock é trocado pelo Lock.
 func (e *Engine) Get(key uint64) ([]byte, bool, error) {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
+	value, ok, err := e.get(key)
+	e.mu.RUnlock()
+	if err != errInBuffer {
+		return value, ok, err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, false, ErrClosed
+	}
+	if err := e.flush(); err != nil {
+		return nil, false, err
+	}
+	return e.get(key)
+}
+
+// errInBuffer: o valor pedido ainda está no buffer de escrita (uso interno).
+var errInBuffer = errors.New("storage: valor no buffer de escrita")
+
+// get lê o valor de key do arquivo. Devolve errInBuffer, sem ler nada, se o
+// valor ainda estiver no buffer de escrita. Chamar com e.mu travado.
+func (e *Engine) get(key uint64) ([]byte, bool, error) {
 	if e.closed {
 		return nil, false, ErrClosed
 	}
 	loc, ok := e.index[key]
 	if !ok {
 		return nil, false, nil
+	}
+	if e.fw != nil && loc.offset+int64(loc.size) > e.fw.off {
+		return nil, false, errInBuffer
 	}
 	value := make([]byte, loc.size)
 	if _, err := e.f.ReadAt(value, loc.offset); err != nil {
@@ -221,7 +294,8 @@ func (e *Engine) Len() int {
 	return len(e.index)
 }
 
-// Close faz fsync (exceto em SyncNone) e fecha o arquivo. Chamar de novo não faz nada.
+// Close descarrega o buffer (SyncBatch), faz fsync (exceto em SyncNone) e
+// fecha o arquivo. Chamar de novo não faz nada.
 func (e *Engine) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -230,15 +304,71 @@ func (e *Engine) Close() error {
 	}
 	e.closed = true
 	var syncErr error
-	if e.opts.Sync != SyncNone && e.err == nil {
-		syncErr = e.f.Sync()
+	if e.err == nil {
+		switch e.opts.Sync {
+		case SyncBatch:
+			syncErr = e.sync()
+		case SyncAlways:
+			syncErr = e.f.Sync()
+		}
 	}
 	closeErr := e.f.Close()
 	return errors.Join(syncErr, closeErr)
 }
 
-// append grava r no fim do log e devolve o offset do registro. Só retorna
-// sucesso depois que o registro está durável, conforme o SyncMode.
+// Sync garante que todas as escritas que já retornaram estão duráveis.
+// Em SyncBatch faz flush do buffer + fsync (se houve escrita desde o último
+// fsync); em SyncAlways não há nada a fazer; em SyncNone não faz fsync.
+// Quem confirma operações para fora em SyncBatch chama Sync antes (ADR-005).
+func (e *Engine) Sync() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return ErrClosed
+	}
+	if e.err != nil {
+		return e.err
+	}
+	if e.opts.Sync != SyncBatch {
+		return nil
+	}
+	return e.sync()
+}
+
+// flush entrega o buffer de escrita ao sistema operacional, sem fsync.
+// No-op fora de SyncBatch. Chamar com e.mu travado para escrita.
+func (e *Engine) flush() error {
+	if e.w == nil {
+		return nil
+	}
+	if e.err != nil {
+		return e.err
+	}
+	if err := e.w.Flush(); err != nil {
+		return e.fail(err)
+	}
+	return nil
+}
+
+// sync faz flush + fsync se houve escrita desde o último fsync (SyncBatch).
+// Chamar com e.mu travado para escrita.
+func (e *Engine) sync() error {
+	if err := e.flush(); err != nil {
+		return err
+	}
+	if e.unsynced == 0 {
+		return nil
+	}
+	if err := e.f.Sync(); err != nil {
+		return e.fail(err)
+	}
+	e.unsynced = 0
+	return nil
+}
+
+// append grava r no fim do log e devolve o offset do registro.
+// Em SyncAlways só retorna depois do fsync; em SyncBatch o registro vai para
+// o buffer e o fsync acontece a cada BatchSize escritas (ou em Sync/Close).
 // Chamar com e.mu travado para escrita.
 func (e *Engine) append(r record.Record) (int64, error) {
 	if e.closed {
@@ -252,8 +382,25 @@ func (e *Engine) append(r record.Record) (int64, error) {
 		return 0, err // registro inválido (ex.: valor grande demais); nada foi escrito
 	}
 	e.buf = buf
+	if cap(e.buf) > 1<<20 {
+		defer func() { e.buf = nil }() // não segurar buffers de valores grandes
+	}
 
 	off := e.end
+	if e.w != nil {
+		if _, err := e.w.Write(buf); err != nil {
+			return 0, e.fail(err)
+		}
+		e.end += int64(len(buf))
+		e.unsynced++
+		if e.unsynced >= e.opts.BatchSize {
+			if err := e.sync(); err != nil {
+				return 0, err
+			}
+		}
+		return off, nil
+	}
+
 	if _, err := e.f.WriteAt(buf, off); err != nil {
 		return 0, e.fail(err)
 	}
@@ -263,9 +410,6 @@ func (e *Engine) append(r record.Record) (int64, error) {
 		}
 	}
 	e.end += int64(len(buf))
-	if cap(e.buf) > 1<<20 {
-		e.buf = nil // não segurar buffers de valores grandes
-	}
 	return off, nil
 }
 

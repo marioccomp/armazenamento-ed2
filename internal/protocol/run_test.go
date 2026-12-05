@@ -154,11 +154,11 @@ func TestRunWorkloads(t *testing.T) {
 			),
 			lines(
 				`{"id":1,"status":"ok"}`,
-				`{"id":2,"status":"error","error":"op desconhecida: \"scan\""}`,
+				`{"id":2,"status":"error","message":"op desconhecida: \"scan\""}`,
 				`{"id":3,"status":"ok","value":"a"}`,
-				`{"id":null,"status":"error","error":"linha não é um objeto JSON"}`,
-				`{"id":4,"status":"error","error":"campo key negativo (-1): deve estar entre 0 e 18446744073709551615"}`,
-				`{"id":5,"status":"error","error":"campo value ausente na op put"}`,
+				`{"id":null,"status":"error","message":"linha não é um objeto JSON"}`,
+				`{"id":4,"status":"error","message":"campo key negativo (-1): deve estar entre 0 e 18446744073709551615"}`,
+				`{"id":5,"status":"error","message":"campo value ausente na op put"}`,
 				`{"id":6,"status":"ok","value":"a"}`,
 			),
 		},
@@ -171,7 +171,7 @@ func TestRunWorkloads(t *testing.T) {
 			),
 			lines(
 				`{"id":1,"status":"ok"}`,
-				`{"id":2,"status":"error","error":"campo value deve ser string"}`,
+				`{"id":2,"status":"error","message":"campo value deve ser string"}`,
 				`{"id":3,"status":"ok","value":"a"}`,
 			),
 		},
@@ -321,6 +321,12 @@ type fakeVerifier struct {
 
 func (f fakeVerifier) Verify() (VerifyReport, error) { return f.report, f.err }
 
+// stubVerifier sempre responde que o log está íntegro, para os testes que não
+// tratam de verify.
+type stubVerifier struct{}
+
+func (stubVerifier) Verify() (VerifyReport, error) { return VerifyReport{OK: true}, nil }
+
 // Valor grande demais é erro da operação: responde error e segue.
 func TestRunValueTooLargeContinues(t *testing.T) {
 	s := &fakeStore{putErr: record.ErrValueTooLarge}
@@ -333,7 +339,7 @@ func TestRunValueTooLargeContinues(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	want := lines(
-		fmt.Sprintf(`{"id":1,"status":"error","error":"value com 3 bytes excede o limite de %d bytes"}`, record.MaxValueSize),
+		fmt.Sprintf(`{"id":1,"status":"error","message":"value com 3 bytes excede o limite de %d bytes"}`, record.MaxValueSize),
 		`{"id":2,"status":"not_found"}`,
 	)
 	if got := out.String(); got != want {
@@ -355,7 +361,7 @@ func TestRunValueTooLargeRealEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleLine: %v", err)
 	}
-	if resp.Status != statusError || !strings.Contains(resp.Error, "excede o limite") {
+	if resp.Status != statusError || !strings.Contains(resp.Message, "excede o limite") {
 		t.Errorf("resposta = %+v, quer erro de limite", resp)
 	}
 	// O engine continua utilizável.
@@ -398,7 +404,7 @@ func TestRunEngineIOErrorStops(t *testing.T) {
 			if !strings.Contains(err.Error(), "linha 2") {
 				t.Errorf("erro sem o número da linha: %v", err)
 			}
-			want := lines(`{"id":1,"status":"error","error":"op desconhecida: \"nada\""}`)
+			want := lines(`{"id":1,"status":"error","message":"op desconhecida: \"nada\""}`)
 			if got := out.String(); got != want {
 				t.Errorf("saída errada\n got:\n%s\nwant:\n%s", got, want)
 			}
@@ -420,13 +426,13 @@ func TestRunClosedEngine(t *testing.T) {
 // Verify que encontra problema responde error e segue.
 func TestRunVerifyReportsCorruption(t *testing.T) {
 	var out bytes.Buffer
-	v := fakeVerifier{report: VerifyReport{OK: false, Err: "CRC divergente no offset 32"}}
+	v := fakeVerifier{report: VerifyReport{OK: false, Error: "CRC divergente no offset 32"}}
 	input := lines(`{"id":1,"op":"verify"}`, `{"id":2,"op":"get","key":1}`)
 	if err := run(&fakeStore{}, v, strings.NewReader(input), &out); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	want := lines(
-		`{"id":1,"status":"error","error":"CRC divergente no offset 32"}`,
+		`{"id":1,"status":"error","message":"CRC divergente no offset 32"}`,
 		`{"id":2,"status":"not_found"}`,
 	)
 	if got := out.String(); got != want {

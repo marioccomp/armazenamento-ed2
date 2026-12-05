@@ -28,9 +28,6 @@ const usage = `uso:
   engine describe
 `
 
-// errNotImplemented marca subcomandos ainda não implementados no checklist.
-var errNotImplemented = errors.New("ainda não implementado")
-
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -49,7 +46,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "run":
 		err = cmdRun(args[1:], stderr)
 	case "verify":
-		err = cmdVerify(args[1:], stderr)
+		err = cmdVerify(args[1:], stdout, stderr)
 	case "describe":
 		err = cmdDescribe(stdout)
 	case "-h", "--help", "help":
@@ -93,7 +90,8 @@ func cmdRun(args []string, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	input := fs.String("input", "", "arquivo de workload JSONL")
 	output := fs.String("output", "", "arquivo de respostas JSONL")
-	// TODO(ADR-005): o padrão de --sync segue o que a Pessoa B registrar.
+	// Padrão batch: group commit do storage, com Sync antes de cada escrita
+	// de respostas no output (ADR-005).
 	syncMode := fs.String("sync", "batch", "política de fsync: batch|always|none")
 	batchSize := fs.Int("batch-size", 1024, "operações por group commit (--sync batch)")
 	if err := fs.Parse(args); err != nil {
@@ -110,18 +108,23 @@ func cmdRun(args []string, stderr io.Writer) error {
 		return fmt.Errorf("--batch-size deve ser > 0, recebido %d", *batchSize)
 	}
 	opts := storage.Options{
-		Sync: mode,
-		Logf: log.New(stderr, "storage: ", 0).Printf,
+		Sync:      mode,
+		BatchSize: *batchSize,
+		Logf:      log.New(stderr, "storage: ", 0).Printf,
 	}
 	return runWorkload(*dataDir, *input, *output, opts)
 }
 
-// parseSyncMode traduz a flag --sync para o storage. O modo batch (group
-// commit) ainda não existe no storage; até lá ele usa SyncAlways, que é o
-// mais seguro. A flag continua aceita para não mudar a interface da CLI.
+// parseSyncMode traduz a flag --sync para o storage (ADR-005):
+//   - batch (padrão): SyncBatch, fsync a cada --batch-size escritas e sempre
+//     antes de respostas irem para o output (o protocol.Run chama Sync);
+//   - always: SyncAlways, fsync a cada escrita;
+//   - none: SyncNone, sem fsync nenhum (só para medir; nunca o padrão).
 func parseSyncMode(s string) (storage.SyncMode, error) {
 	switch s {
-	case "always", "batch":
+	case "batch":
+		return storage.SyncBatch, nil
+	case "always":
 		return storage.SyncAlways, nil
 	case "none":
 		return storage.SyncNone, nil
@@ -181,7 +184,13 @@ func openOrInit(dir string, opts storage.Options) (*storage.Engine, error) {
 	return storage.Open(dir, opts)
 }
 
-func cmdVerify(args []string, stderr io.Writer) error {
+// errVerifyFailed: o relatório já foi impresso em stdout com "ok": false;
+// run só precisa devolver exit 1.
+var errVerifyFailed = errors.New("log com problemas de integridade (ver relatório em stdout)")
+
+// cmdVerify verifica o data.log sem modificá-lo (docs/SPEC.md §7) e imprime
+// o relatório em JSON no stdout. Exit 0 se íntegro, 1 caso contrário.
+func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("verify", stderr)
 	dataDir := fs.String("data-dir", "", "diretório de dados")
 	if err := fs.Parse(args); err != nil {
@@ -190,7 +199,20 @@ func cmdVerify(args []string, stderr io.Writer) error {
 	if *dataDir == "" {
 		return errors.New("--data-dir é obrigatório")
 	}
-	return errNotImplemented
+	report, err := storage.VerifyDir(*dataDir)
+	if err != nil {
+		return err // E/S ou diretório não inicializado: só stderr
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		return err
+	}
+	if !report.OK {
+		return errVerifyFailed
+	}
+	return nil
 }
 
 // description é a saída de `engine describe` (docs/SPEC.md §8).
@@ -212,9 +234,9 @@ var engineDescription = description{
 	Delivery:     1,
 	Language:     "go",
 	Architecture: "append-only log + in-memory hash index (Bitcask-style)",
-	Durability:   "group commit (fsync per batch)",
+	Durability:   "group commit: fsync every batch and before responses reach the output",
 	Integrity:    "CRC32-C per record",
-	Operations:   []string{"put", "get", "delete"},
+	Operations:   []string{"put", "get", "delete", "verify"},
 }
 
 func cmdDescribe(stdout io.Writer) error {

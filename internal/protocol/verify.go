@@ -1,30 +1,14 @@
 package protocol
 
-// VerifyReport é uma cópia PROVISÓRIA do storage.VerifyReport, que a Pessoa B
-// ainda vai criar na branch storage. Quando ele chegar na main, este tipo
-// vira um alias (type VerifyReport = storage.VerifyReport) ou é removido e o
-// protocolo passa a usar o do storage direto (Etapa A5).
-type VerifyReport struct {
-	OK               bool
-	Records          int
-	LiveKeys         int
-	ValidBytes       int64
-	FileBytes        int64
-	TailGarbageBytes int64
-	Err              string
-}
+import "github.com/ed2-ufrrj/ed2-engine/internal/storage"
 
-// verifier é o que o protocolo precisa para responder a op verify. É uma
-// interface pequena para trocar o stub pelo Engine.Verify real sem mexer no
-// resto do protocolo.
+// VerifyReport é o relatório do storage; o alias evita espalhar o import do
+// storage pelos arquivos do protocolo que só montam a resposta.
+type VerifyReport = storage.VerifyReport
+
+// verifier é o que o protocolo precisa para responder a op verify.
+// *storage.Engine satisfaz esta interface; nos testes ela permite simular
+// relatórios com corrupção e falhas de E/S.
 type verifier interface {
 	Verify() (VerifyReport, error)
-}
-
-// stubVerifier sempre responde que o log está íntegro. Usado só enquanto o
-// Engine.Verify real não existe.
-type stubVerifier struct{}
-
-func (stubVerifier) Verify() (VerifyReport, error) {
-	return VerifyReport{OK: true}, nil
 }

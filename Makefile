@@ -1,14 +1,11 @@
 BIN    := bin/engine
-GEN    := bin/gen
-IMAGE  := ed2-engine
 
-.PHONY: all build test race vet fmt check crashtest bench docker clean
+.PHONY: all build test race vet fmt check clean
 
 all: check build
 
 build:
 	go build -o $(BIN) ./cmd/engine
-	go build -o $(GEN) ./cmd/gen
 
 test:
 	go test ./...
@@ -27,15 +24,6 @@ check:
 	@test -z "$$(gofmt -l .)" || (echo "arquivos sem gofmt:"; gofmt -l .; exit 1)
 	go vet ./...
 	go test ./...
-
-crashtest: build
-	./scripts/crashtest.sh
-
-bench: build
-	./scripts/bench.sh
-
-docker:
-	docker build -t $(IMAGE) .
 
 clean:
 	rm -rf bin

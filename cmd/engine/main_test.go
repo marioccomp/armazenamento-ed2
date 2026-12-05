@@ -97,6 +97,132 @@ func TestUnknownCommandMentionsName(t *testing.T) {
 	}
 }
 
+// initWithData cria um diretório com alguns registros via storage.
+func initWithData(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := storage.Init(dir); err != nil {
+		t.Fatal(err)
+	}
+	e, err := storage.Open(dir, storage.Options{Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := uint64(1); k <= 3; k++ {
+		if err := e.Put(k, []byte("valor <&>")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.Delete(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestVerify(t *testing.T) {
+	dir := initWithData(t)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())
+	}
+	var got storage.VerifyReport
+	dec := json.NewDecoder(&stdout)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("saída não é JSON válido: %v", err)
+	}
+	if !got.OK || got.Records != 4 || got.LiveKeys != 2 || got.TailGarbageBytes != 0 {
+		t.Fatalf("relatório inesperado: %+v", got)
+	}
+
+	// lixo no fim: exit 1, relatório com "ok": false, arquivo intacto
+	path := filepath.Join(dir, storage.LogFileName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write([]byte{1, 2, 3})
+	f.Close()
+	before, _ := os.ReadFile(path)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"verify", "--data-dir", dir}, &stdout, &stderr); code != 1 {
+		t.Fatalf("lixo no fim: exit code = %d, esperado 1", code)
+	}
+	got = storage.VerifyReport{}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("saída não é JSON válido: %v (%q)", err, stdout.String())
+	}
+	if got.OK || got.TailGarbageBytes != 3 || got.Error == "" {
+		t.Fatalf("relatório inesperado: %+v", got)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("verify alterou o data.log")
+	}
+}
+
+func TestVerifyNotInitialized(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", t.TempDir()}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit code = %d, esperado 1", code)
+	}
+	if stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("erro deveria ir só para stderr: stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+// A op verify do JSONL usa o Engine.Verify real: ok com log vazio, depois de
+// sobrescritas e remoções e depois de reabrir, e o engine verify concorda.
+func TestRunVerifyOp(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	in1 := writeFile(t, tmp, "in1.jsonl", `{"id":1,"op":"verify"}
+{"id":2,"op":"put","key":1,"value":"a"}
+{"id":3,"op":"put","key":1,"value":"b"}
+{"id":4,"op":"delete","key":1}
+{"id":5,"op":"put","key":2,"value":"c"}
+{"id":6,"op":"verify"}
+`)
+	in2 := writeFile(t, tmp, "in2.jsonl", `{"id":7,"op":"verify"}
+{"id":8,"op":"get","key":2}
+`)
+	out := filepath.Join(tmp, "out.jsonl")
+
+	if code, stderr := runEngine(t, dataDir, in1, out); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	want1 := `{"id":1,"status":"ok"}
+{"id":2,"status":"ok"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok"}
+{"id":5,"status":"ok"}
+{"id":6,"status":"ok"}
+`
+	if got := readFile(t, out); got != want1 {
+		t.Fatalf("primeira execução:\n got:\n%s\nwant:\n%s", got, want1)
+	}
+
+	if code, stderr := runEngine(t, dataDir, in2, out); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	want2 := `{"id":7,"status":"ok"}
+{"id":8,"status":"ok","value":"c"}
+`
+	if got := readFile(t, out); got != want2 {
+		t.Fatalf("depois de reiniciar:\n got:\n%s\nwant:\n%s", got, want2)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", dataDir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("engine verify: exit code = %d, stdout = %q", code, stdout.String())
+	}
+}
+
 // runEngine executa `engine run` com os argumentos extras e devolve o exit
 // code e o stderr. stdout precisa ficar vazio: as respostas vão para o output.
 func runEngine(t *testing.T, dataDir, input, output string, extra ...string) (int, string) {
@@ -371,7 +497,7 @@ func TestParseSyncMode(t *testing.T) {
 		wantErr bool
 	}{
 		{"always", storage.SyncAlways, false},
-		{"batch", storage.SyncAlways, false}, // até o group commit existir
+		{"batch", storage.SyncBatch, false},
 		{"none", storage.SyncNone, false},
 		{"", 0, true},
 		{"ALWAYS", 0, true},

@@ -136,7 +136,7 @@ func TestDecodeLineErrors(t *testing.T) {
 			}
 			// A resposta de erro sempre tem id (null quando ilegível) e status error.
 			resp := re.response()
-			if resp.Status != statusError || resp.Error == "" {
+			if resp.Status != statusError || resp.Message == "" {
 				t.Errorf("resposta = %+v, esperado status error com mensagem", resp)
 			}
 			wantID := tt.id

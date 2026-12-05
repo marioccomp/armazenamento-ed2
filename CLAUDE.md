@@ -7,8 +7,9 @@ Trabalho de Estrutura de Dados II (UFRRJ), feito em grupo de 3. Construímos um
 
 - **Entrega:** segunda, 7/12/2026, às 23h59 (horário de Brasília). Código congelado às 18h.
 - **Apresentação:** terça, 8/12/2026, em sala. Cada integrante explica a própria parte.
-- **Submissão:** `.zip` + link do GitHub. O enunciado se contradiz (Moodle na seção 7,
-  Discord na seção 9); confirmar com o professor e, na dúvida, enviar pelos dois.
+- **Submissão:** pelo **Moodle** (o guia oficial resolve a contradição do enunciado), um único
+  `ED2_2026_2_grupo-XX.zip` com `README.md`, `run.sh`, código, `tests/` e `report.pdf` na raiz,
+  sem binários. Detalhes em `docs/SPEC.md` §12.
 - **Correção:** testes automatizados em Linux, via
   `run.sh --data-dir CAMINHO --input CAMINHO --output CAMINHO` e o verificador da disciplina.
   Dois workloads públicos rodam **em sequência no mesmo diretório de dados**.
@@ -73,11 +74,11 @@ Cada pessoa é dona de uma frente com fronteira clara no código. Uma branch por
   (Unicode, `\n`, `\"`, `""`, valores de vários MB, chaves `0` e `18446744073709551615`).
 - **Pessoa B — storage:** `Engine.Verify()`, `storage.VerifyDir(dir)` + `cmdVerify`,
   política de fsync, oracle + teste diferencial, teste de memória com valores grandes,
-  ADR-004 (escopo da entrega única) e ADR-005 (fsync).
+  ADR-004 (escopo da entrega única), ADR-005 (fsync) e ADR-008 (VERIFY).
 - **Pessoa C — integração e entrega:** ler a especificação formal JSONL, o workload público
-  e o verificador e anotar em `docs/SPEC.md` §12; `run.sh`; binário Linux estático no zip;
+  e o verificador e anotar em `docs/SPEC.md` §12; `run.sh` (compila com `go build`);
   `.gitattributes` (`*.sh text eol=lf`) + `chmod +x run.sh`; `tests/`; README; montar
-  relatório e zip.
+  relatório e zip (`scripts/package.sh`).
 
 ## Contratos entre as partes
 
@@ -91,22 +92,24 @@ func (e *Engine) Close() error
 
 // internal/storage (Pessoa B) — novo
 type VerifyReport struct {
-    OK               bool
-    Records          int
-    LiveKeys         int
-    ValidBytes       int64
-    FileBytes        int64
-    TailGarbageBytes int64
-    Err              string
+    OK               bool   `json:"ok"`
+    Records          int    `json:"records"`
+    LiveKeys         int    `json:"live_keys"`
+    ValidBytes       int64  `json:"valid_bytes"`
+    FileBytes        int64  `json:"file_bytes"`
+    TailGarbageBytes int64  `json:"tail_garbage_bytes"`
+    Error            string `json:"error,omitempty"` // motivo quando OK é false
 }
 func (e *Engine) Verify() (VerifyReport, error) // engine já aberto (op verify no JSONL)
 func VerifyDir(dir string) (VerifyReport, error) // somente leitura (engine verify)
+func (e *Engine) Sync() error                    // só faz algo em SyncBatch (ADR-005)
 
 // internal/protocol (Pessoa A) — novo
 func Run(e *storage.Engine, in io.Reader, out io.Writer) error
 ```
 
-Enquanto o `Verify` real não fica pronto, o protocolo usa um stub que devolve `OK: true`.
+O `error` de `Verify`/`VerifyDir` é só falha de E/S; corrupção vem em `OK = false` + `Error`.
+O protocolo usa `protocol.VerifyReport = storage.VerifyReport` e passa o próprio engine como verifier.
 
 ## Regras inegociáveis
 
@@ -159,13 +162,10 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
 - [x] Especificação formal, workload público e verificador no repositório (C, 4/12):
   guia em `docs/guia-submissao-validacao.pdf`, workload em `workloads/public/`, verificador em
   `scripts/check_results.py`; resumo em `docs/SPEC.md` §12. **Workload público: PASS 8/8 e 5/5.**
-  - ⚠️ **Erro oficial usa `"message"`, não `"error"`** (o verificador compara o objeto inteiro).
-    Correção da A5: em `format.go`, `json:"error,omitempty"` → `json:"message,omitempty"`
-    (renomear o campo `Error` para `Message`) e atualizar os testes de `format_test.go`,
-    `roundtrip_test.go` e `run_test.go`. Testado numa cópia: com isso, o caso `09-erros` passa
+  - Erro oficial usa `"message"` (o verificador compara o objeto inteiro) — corrigido na A5
   - Submissão **pelo Moodle**, zip `ED2_2026_2_grupo-XX.zip` com `README.md`, `run.sh`, código,
     `tests/` e `report.pdf` na raiz; **sem binários** (`run.sh` compila). `scripts/package.sh NN` monta
-- [ ] `internal/protocol` + `engine run` (A) — na `main` desde 4/12; falta só a A5
+- [x] `internal/protocol` + `engine run` (A) — completo (4/12); falta só a A6 (relatório e apresentação)
   - [x] A1: `format.go` (respostas; hipóteses de formato isoladas aqui), `decode.go`
     (decodificação em duas fases, chave `uint64` sem float64), `verify.go`
     (interface `verifier` + stub; `VerifyReport` local provisório até o da Pessoa B)
@@ -188,20 +188,30 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
     ADR-004/005 seguem reservadas para a Pessoa B
   - [x] **Merge da `protocolo` na `main` em 4/12** (adiantado para B e C já testarem com o
     `engine run` real). A `protocolo` continua aberta para a A5; novo merge no final
-  - [ ] A5 spec formal + Verify real (bloqueada: depende de B e C)
-- ⚠️ Medido na A3 (Linux, 50 mil ops): `--sync always` ≈ 15 s, `--sync none` ≈ 0,25 s.
-  Fsync por operação pode estourar o tempo do corretor; e hoje o `SyncNone` também pula o
-  `Sync()` do `Close`. Decisão da Pessoa B (ADR-005)
-- [ ] `Engine.Verify` / `VerifyDir` / `engine verify` (B)
+  - [x] A5: erro com `message` (guia oficial); Verify real (ligado pela Pessoa B); fsync em lote
+    no `run` (`syncWriter` chama `Engine.Sync()` antes de escrever respostas no output); stubs do
+    esqueleto antigo removidos (`cmd/gen`, `bench.sh`, `crashtest.sh`, `results/`, alvos do `Makefile`)
+- [x] Fsync (B + A, ADR-005): `engine run` em `SyncBatch` (padrão `--sync batch`), com `Sync()`
+  antes de cada escrita no output. Linux, 49 mil ops: `always` ≈ 6,3 s, `batch` ≈ 0,27 s, mesma saída
+- [x] `Engine.Verify` / `VerifyDir` / `engine verify` (B, ADR-008), `internal/oracle` + teste
+  diferencial e teste de valores grandes (200 MiB de dados, heap ~2 MiB) — branch `storage-verify`
+- [ ] ⚠️ **Byte corrompido no meio do `data.log` (B, achado pela C em 5/12).** Teste: workload público
+  `persistence-setup`, trocar o byte no offset 40 do `data.log` (registro 2) e rodar um `run` com
+  `verify` + `get 10`. O `engine verify` (só leitura) detecta (`ok:false`, exit 1), mas o `Open` do
+  `run` **trunca 62 bytes de registros válidos** depois do registro ruim, a op `verify` responde `ok`
+  e o `get 10` devolve o valor antigo `alfa` em vez de `alfa-v2`. Conflita com "sem corrupção de
+  arquivos" e "integridade por meio de VERIFY" do enunciado; crash recovery não é requisito.
+  Ideia: o `Open` não trunca, guarda o problema, a op `verify` responde `error` com a mensagem
+  e as escritas são recusadas. Decisão da Pessoa B (ADR-008)
 - [x] `run.sh`, `.gitattributes`, `scripts/package.sh` (zip do guia via `git archive`) (C) —
-  branch `entrega`. `run.sh` usa `bin/engine-linux-amd64` > `bin/engine` > `go build`, e nunca
-  mexe no `--data-dir`. Sempre recompila com `go build` (evita binário desatualizado); sem Go,
-  usa `bin/engine` se existir. Cria o `--data-dir` (inclusive pastas intermediárias)
+  branch `entrega`. Sempre recompila com `go build` (evita binário desatualizado); sem Go, usa
+  `bin/engine` se existir. Nunca mexe no `--data-dir`; cria o diretório (e pastas intermediárias)
 - [x] `tests/` + `tests/run_tests.sh` (C) — 10 casos em `tests/cases/` (etapas no mesmo data-dir),
-  o texto do `message` não é comparado. 9/10 passam; o `09-erros` falha até a correção do `message`
+  o texto do `message` não é comparado. Com a main de 5/12: **10/10 passam** e workload público PASS
 - ⚠️ A máquina da Pessoa C tem `core.autocrlf=true`: o `.gitattributes` força LF em tudo.
   Quem clonou antes dele e vê o `gofmt -l` acusar todos os arquivos: é CRLF no working tree;
   `git rm --cached -r . -q && git reset --hard` (sem mudanças locais!) regrava com LF
 - Go no WSL da Pessoa C: `~/.local/go` (1.27.4), no PATH via `~/.bashrc`
-- [ ] README, ADR-004/005, relatório (todos)
+- [ ] README (C), relatório (todos); ADR-004/005/008 prontas (B)
+- Obs.: `make check` leva ~2 min no Linux por causa do teste de 200 MiB do storage
 - Obs.: `go test -race` não roda na máquina Windows do grupo (MinGW 32-bit no PATH); rodar no WSL/Linux.
