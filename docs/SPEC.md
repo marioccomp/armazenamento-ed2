@@ -331,14 +331,57 @@ sobrescritas porque não há compactação, o que motiva a compactação na E2")
 
 ---
 
-## 12. Pendências do professor (não inventar; parametrizar)
+## 12. Respostas do professor (entrega única)
 
-- [ ] Formato de submissão (Docker? caminho `/engine`?), limites de RAM/disco e escala dos datasets.
-- [ ] JSON Schema formal: resposta de `delete` em chave inexistente, formato de erro, campos extras permitidos.
-- [ ] O que conta como "durável" no teste de crash do ED2Bench.
-- [ ] Workloads públicos e a versão do ED2Bench.
+Fontes: `docs/guia-submissao-validacao.pdf` (guia de submissão e validação) e o workload
+público em `workloads/public/` + `scripts/check_results.py` (verificador oficial).
+Anotado pela Pessoa C em 4/12. Em caso de dúvida, prevalecem os comunicados do Moodle.
 
-Quando sair alguma dessas, atualize esta seção e o código correspondente.
+### 12.1 Protocolo — confirmado
+
+| Caso | Resposta oficial | Nosso engine (main em 4/12) |
+| ---- | ---------------- | --------------------------- |
+| put | `{"id":N,"status":"ok"}` | igual |
+| get existente | `{"id":N,"status":"ok","value":"..."}` | igual |
+| get inexistente | `{"id":N,"status":"not_found"}` | igual |
+| delete existente | `{"id":N,"status":"ok"}` | igual |
+| verify íntegro | `{"id":N,"status":"ok"}` — **sem campos extras** | igual |
+| op de verify na entrada | `{"id":N,"op":"verify"}` (sem `key`) | igual |
+| **erro** | `{"id":N,"status":"error","message":"..."}` | ⚠️ **usa `"error"` no lugar de `"message"`** |
+
+- Uma resposta por operação de entrada, na mesma ordem, ecoando o mesmo `id`.
+- O verificador compara **o objeto JSON inteiro** (`dict == dict`): campo extra ou com outro
+  nome reprova a linha. Ordem dos campos e espaços não importam.
+- **Ainda não especificado:** `delete` de chave inexistente (mantemos `not_found`, coerente com
+  o `get`) e o `id` de linha ilegível (mantemos `null`). Não aparecem no workload público.
+
+### 12.2 Execução e validação
+
+- Contrato: `./run.sh --data-dir CAMINHO --input CAMINHO --output CAMINHO`.
+  O script deve **criar o diretório de dados** quando necessário e **pode compilar** o projeto,
+  desde que o README documente a etapa e as versões das ferramentas. Ambiente de referência: Linux.
+- Validação pública: `persistence-setup.jsonl` e depois `persistence-restart.jsonl`, em processos
+  separados e no mesmo `--data-dir`; cada um conferido com
+  `python scripts/check_results.py ESPERADO.jsonl RESULTADO.jsonl`, que precisa imprimir `PASS`.
+  Resultado em 4/12: **PASS 8/8 e PASS 5/5**.
+
+### 12.3 Submissão
+
+- **Pelo Moodle** (resolve a contradição Moodle × Discord do enunciado). Vale a última versão
+  enviada antes de 7/12 às 23h59.
+- Um único zip **`ED2_2026_2_grupo-XX.zip`** (XX = número do grupo), contendo **na raiz**:
+  `README.md`, `run.sh`, código-fonte (`src/` ou equivalente: para nós, `cmd/` + `internal/`),
+  `tests/` e **`report.pdf`** (2 a 4 páginas).
+- **Não enviar** datasets grandes, dependências baixadas, binários temporários, arquivos gerados
+  ou pastas de IDE. Por isso o zip não leva binário: o `run.sh` compila com `go build`.
+- README deve ter: integrantes, linguagem e versão, pré-requisitos, comandos do `run.sh` e dos
+  testes, formato dos arquivos persistentes, arquitetura e limitações.
+- report.pdf: arquitetura, formato dos arquivos, persistência, limitações, resultados de dois
+  workloads simples, contribuição de cada integrante e nota sobre uso de IA.
+
+### 12.4 Itens antigos que deixaram de existir
+
+Docker, caminho `/engine`, ED2Bench e teste de crash não fazem parte da entrega única.
 
 ---
 

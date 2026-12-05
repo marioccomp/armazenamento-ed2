@@ -1,0 +1,8 @@
+{"id": 1, "op": "put", "key": 1, "value": "ok"}
+isto nao e json
+{"id": 3, "op": "explode", "key": 1}
+{"id": 4, "op": "get"}
+{"id": 5, "op": "put", "key": -1, "value": "x"}
+{"id": 6, "op": "put", "key": "7", "value": "x"}
+{"id": 7, "op": "put", "key": 18446744073709551616, "value": "x"}
+{"id": 8, "op": "get", "key": 1}

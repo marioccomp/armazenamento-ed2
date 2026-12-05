@@ -1,0 +1,5 @@
+{"id": 1, "op": "put", "key": 100, "value": "fica"}
+{"id": 2, "op": "put", "key": 101, "value": "sai"}
+{"id": 3, "op": "put", "key": 102, "value": "velho"}
+{"id": 4, "op": "delete", "key": 101}
+{"id": 5, "op": "put", "key": 102, "value": "novo"}
