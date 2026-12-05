@@ -195,14 +195,10 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   antes de cada escrita no output. Linux, 49 mil ops: `always` ≈ 6,3 s, `batch` ≈ 0,27 s, mesma saída
 - [x] `Engine.Verify` / `VerifyDir` / `engine verify` (B, ADR-008), `internal/oracle` + teste
   diferencial e teste de valores grandes (200 MiB de dados, heap ~2 MiB) — branch `storage-verify`
-- [ ] ⚠️ **Byte corrompido no meio do `data.log` (B, achado pela C em 5/12).** Teste: workload público
-  `persistence-setup`, trocar o byte no offset 40 do `data.log` (registro 2) e rodar um `run` com
-  `verify` + `get 10`. O `engine verify` (só leitura) detecta (`ok:false`, exit 1), mas o `Open` do
-  `run` **trunca 62 bytes de registros válidos** depois do registro ruim, a op `verify` responde `ok`
-  e o `get 10` devolve o valor antigo `alfa` em vez de `alfa-v2`. Conflita com "sem corrupção de
-  arquivos" e "integridade por meio de VERIFY" do enunciado; crash recovery não é requisito.
-  Ideia: o `Open` não trunca, guarda o problema, a op `verify` responde `error` com a mensagem
-  e as escritas são recusadas. Decisão da Pessoa B (ADR-008)
+- [x] **Byte corrompido no meio do `data.log`** (B, achado pela C em 5/12): resolvido pela B em
+  `2434895`. Só registro incompleto no fim é truncado; qualquer outro registro inválido deixa o
+  engine em modo corrompido (`ErrCorrupted`): nada é apagado e put/get/delete/verify respondem
+  `error` com offset e motivo (SPEC §7, ADR-008)
 - [x] `run.sh`, `.gitattributes`, `scripts/package.sh` (zip do guia via `git archive`) (C) —
   branch `entrega`. Sempre recompila com `go build` (evita binário desatualizado); sem Go, usa
   `bin/engine` se existir. Nunca mexe no `--data-dir`; cria o diretório (e pastas intermediárias)
@@ -212,6 +208,11 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   Quem clonou antes dele e vê o `gofmt -l` acusar todos os arquivos: é CRLF no working tree;
   `git rm --cached -r . -q && git reset --hard` (sem mudanças locais!) regrava com LF
 - Go no WSL da Pessoa C: `~/.local/go` (1.27.4), no PATH via `~/.bashrc`
-- [ ] README (C), relatório (todos); ADR-004/005/008 prontas (B)
+- [x] `README.md` e `report.pdf` (branch `documentacao`, 5/12): o relatório tem a fonte em
+  `docs/relatorio.md` e é gerado com `make report` (pandoc + xelatex), 4 páginas. Resultados
+  dos dois workloads: `python3 scripts/workloads_relatorio.py`. `docs/ENUNCIADO.md` (enunciado antigo) fica fora
+  do zip (`export-ignore` no `.gitattributes`); o `CLAUDE.md` vai no zip
+- [ ] Revisão do README e do relatório por todos (nomes, contribuições, nota de IA) e
+  número do grupo para o `scripts/package.sh NN`
 - Obs.: `make check` leva ~2 min no Linux por causa do teste de 200 MiB do storage
 - Obs.: `go test -race` não roda na máquina Windows do grupo (MinGW 32-bit no PATH); rodar no WSL/Linux.
