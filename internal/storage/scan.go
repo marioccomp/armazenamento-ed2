@@ -15,17 +15,20 @@ type scanResult struct {
 	stop     error // por que parou antes do fim do arquivo; nil se o arquivo terminou num limite de registro
 }
 
-// scanLog percorre os registros a partir do fim do cabeçalho do arquivo e
-// chama apply para cada registro válido, em ordem. Para no primeiro registro
-// inválido (cabeçalho/valor incompleto, tipo ou vlen inválido, CRC divergente).
-// Só devolve erro em falha de E/S; corrupção vai em scanResult.stop.
-// Compartilhado pela recuperação (Open) e por verify.
-func scanLog(f io.ReaderAt, size int64, apply func(h record.Header, valueOff int64)) (scanResult, error) {
-	res := scanResult{validEnd: fileHeaderSize}
-	if size < fileHeaderSize {
+// scanLog percorre os registros entre start (um limite de registro, em geral
+// o fim do cabeçalho do arquivo) e size e chama apply para cada registro
+// válido, em ordem. Para no primeiro registro inválido (cabeçalho/valor
+// incompleto, tipo ou vlen inválido, CRC divergente). records conta só os
+// registros desse trecho. Só devolve erro em falha de E/S; corrupção vai em
+// scanResult.stop. Compartilhado pela recuperação (Open) e por verify.
+func scanLog(f io.ReaderAt, start, size int64, apply func(h record.Header, valueOff int64)) (scanResult, error) {
+	res := scanResult{validEnd: start}
+	if size < start {
 		return res, nil
 	}
-	br := bufio.NewReaderSize(io.NewSectionReader(f, fileHeaderSize, size-fileHeaderSize), 1<<20)
+	// Buffer menor para trechos pequenos: o Verify incremental lê só o fim do log.
+	bufSize := int(min(size-start, 1<<20))
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), max(bufSize, 4096))
 
 	var hdr [record.HeaderSize]byte
 	var value []byte
