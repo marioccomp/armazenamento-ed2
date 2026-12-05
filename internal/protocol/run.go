@@ -27,7 +27,8 @@ type store interface {
 // resposta por operação, na mesma ordem da entrada.
 //
 // Erros de uma linha (JSON malformado, op desconhecida, chave inválida, valor
-// grande demais) viram uma resposta "error" e o processamento segue. Só erros
+// grande demais, data.log corrompido) viram uma resposta "error" e o
+// processamento segue. Só erros
 // de E/S — na leitura de in, no engine ou na escrita de out — interrompem o
 // Run, que então devolve o erro. Em todos os casos, as respostas já geradas
 // são descarregadas em out antes de retornar.
@@ -127,6 +128,9 @@ func handleLine(s store, v verifier, line []byte) (Response, error) {
 					"value com %d bytes excede o limite de %d bytes",
 					len(cmd.Value), record.MaxValueSize)), nil
 			}
+			if errors.Is(err, storage.ErrCorrupted) {
+				return errorResp(cmd.ID, err.Error()), nil
+			}
 			return Response{}, fmt.Errorf("put key %d: %w", cmd.Key, err)
 		}
 		return okResp(cmd.ID), nil
@@ -134,6 +138,9 @@ func handleLine(s store, v verifier, line []byte) (Response, error) {
 	case opGet:
 		value, ok, err := s.Get(cmd.Key)
 		if err != nil {
+			if errors.Is(err, storage.ErrCorrupted) {
+				return errorResp(cmd.ID, err.Error()), nil
+			}
 			return Response{}, fmt.Errorf("get key %d: %w", cmd.Key, err)
 		}
 		if !ok {
@@ -144,6 +151,9 @@ func handleLine(s store, v verifier, line []byte) (Response, error) {
 	case opDelete:
 		existed, err := s.Delete(cmd.Key)
 		if err != nil {
+			if errors.Is(err, storage.ErrCorrupted) {
+				return errorResp(cmd.ID, err.Error()), nil
+			}
 			return Response{}, fmt.Errorf("delete key %d: %w", cmd.Key, err)
 		}
 		return deleteResp(cmd.ID, existed), nil

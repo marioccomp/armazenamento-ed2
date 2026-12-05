@@ -223,6 +223,71 @@ func TestRunVerifyOp(t *testing.T) {
 	}
 }
 
+// Byte corrompido no meio do data.log (achado da Pessoa C): o run não trunca
+// nada, verify, get, put e delete respondem error com o motivo (nunca um valor
+// antigo), o exit é 0 e o arquivo fica intacto para o engine verify apontar.
+func TestRunCorruptedLogAnswersError(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "dados")
+	setup := writeFile(t, tmp, "setup.jsonl", `{"id":1,"op":"put","key":10,"value":"alfa"}
+{"id":2,"op":"put","key":20,"value":"beta"}
+{"id":3,"op":"put","key":10,"value":"alfa-v2"}
+`)
+	out := filepath.Join(tmp, "out.jsonl")
+	if code, stderr := runEngine(t, dataDir, setup, out); code != 0 {
+		t.Fatalf("setup: exit code = %d, stderr = %q", code, stderr)
+	}
+
+	path := filepath.Join(dataDir, storage.LogFileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[40] ^= 0xff // dentro do registro 2 (o 1 termina no offset 37)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	in := writeFile(t, tmp, "in.jsonl", `{"id":1,"op":"verify"}
+{"id":2,"op":"get","key":10}
+{"id":3,"op":"put","key":30,"value":"x"}
+{"id":4,"op":"delete","key":20}
+`)
+	code, stderr := runEngine(t, dataDir, in, out)
+	if code != 0 {
+		t.Fatalf("exit code = %d, esperado 0 (respostas error não são fatais); stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stderr, "arquivo preservado") {
+		t.Errorf("stderr deveria avisar da corrupção: %q", stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(readFile(t, out)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("%d respostas, esperado 4:\n%s", len(lines), readFile(t, out))
+	}
+	for i, line := range lines {
+		var resp struct {
+			ID      int     `json:"id"`
+			Status  string  `json:"status"`
+			Value   *string `json:"value"`
+			Message string  `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ID != i+1 || resp.Status != "error" || resp.Value != nil || !strings.Contains(resp.Message, "offset 37") {
+			t.Errorf("resposta %d = %s, esperado error citando o offset 37", i+1, line)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, b) {
+		t.Fatal("o run modificou o data.log corrompido")
+	}
+
+	var vout, verr bytes.Buffer
+	if code := run([]string{"verify", "--data-dir", dataDir}, &vout, &verr); code != 1 {
+		t.Fatalf("engine verify: exit code = %d, esperado 1", code)
+	}
+}
+
 // runEngine executa `engine run` com os argumentos extras e devolve o exit
 // code e o stderr. stdout precisa ficar vazio: as respostas vão para o output.
 func runEngine(t *testing.T, dataDir, input, output string, extra ...string) (int, string) {
