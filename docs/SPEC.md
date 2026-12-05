@@ -212,7 +212,8 @@ Mesma varredura, sem modificar nada (nunca trunca). Ver ADR-008. Duas entradas, 
 - `(*Engine).Verify()`: engine já aberto, usado pela operação `verify` do protocolo JSONL. Em
   `SyncBatch` faz flush do buffer antes de ler. Além do log, confere o índice em memória: a
   varredura termina em `e.end`, o número de chaves vivas é `len(index)` e cada chave aponta para o
-  offset e o tamanho do último PUT dela.
+  offset e o tamanho do último PUT dela. A primeira chamada do processo percorre o log inteiro; as
+  seguintes, depois de um resultado OK, leem só o trecho escrito desde a anterior (ADR-008).
 
 ```json
 {

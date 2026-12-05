@@ -81,6 +81,10 @@ type Engine struct {
 	fw       *offsetWriter
 	unsynced int // escritas desde o último fsync
 
+	// verified é o estado do log já conferido pelo último Verify que deu OK
+	// (nil antes do primeiro e depois de qualquer falha). Ver Verify.
+	verified *verifyState
+
 	// err é o primeiro erro de E/S na escrita. Depois de uma falha de write
 	// ou fsync não dá para saber o que chegou ao disco, então o engine
 	// passa a recusar escritas (só Close resolve).
@@ -186,7 +190,7 @@ func (e *Engine) recover() error {
 	}
 	size := info.Size()
 
-	res, err := scanLog(e.f, size, func(h record.Header, valueOff int64) {
+	res, err := scanLog(e.f, fileHeaderSize, size, func(h record.Header, valueOff int64) {
 		switch h.Type {
 		case record.TypePut:
 			e.index[h.Key] = location{offset: valueOff, size: h.VLen}

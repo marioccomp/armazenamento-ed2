@@ -28,6 +28,14 @@ type VerifyReport struct {
 // offset e tamanho que o último PUT dela no log. Não altera o log nem o
 // índice; em SyncBatch, descarrega o buffer de escrita (sem fsync) antes de
 // ler, por isso usa o Lock exclusivo.
+//
+// A primeira chamada percorre o log inteiro. Como o log é append-only e o
+// engine nunca reescreve bytes já gravados, as seguintes só leem o trecho
+// novo (a partir de e.verified.end) e só comparam com o índice as chaves que
+// esse trecho tocou, além da contagem total. Assim uma op verify custa o
+// tamanho do que foi escrito desde a anterior, e não o tamanho do log
+// (ADR-008). Qualquer resultado que não seja OK descarta esse estado, e a
+// próxima chamada volta a ser completa.
 func (e *Engine) Verify() (VerifyReport, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -37,6 +45,9 @@ func (e *Engine) Verify() (VerifyReport, error) {
 	if err := e.flush(); err != nil {
 		return VerifyReport{}, err
 	}
+
+	st := e.verified
+	e.verified = nil // só volta se este Verify der OK
 
 	info, err := e.f.Stat()
 	if err != nil {
@@ -52,36 +63,78 @@ func (e *Engine) Verify() (VerifyReport, error) {
 
 	// Só até e.end: o que estiver além disso (ex.: escrita parcial depois de
 	// uma falha de E/S) não faz parte do estado do engine e aparece como lixo.
-	res, live, err := scanLive(e.f, min(size, e.end))
+	limit := min(size, e.end)
+	full := st == nil || st.end > limit // arquivo encolheu: não dá para confiar no que foi visto
+	if full {
+		st = &verifyState{end: fileHeaderSize, live: make(map[uint64]location)}
+	}
+	var touched map[uint64]struct{}
+	if !full {
+		touched = make(map[uint64]struct{})
+	}
+	res, err := scanInto(e.f, st.end, limit, st.live, touched)
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	r := newReport(res, size, len(live))
+	st.end = res.validEnd
+	st.records += res.records
+
+	r := newReport(scanResult{validEnd: res.validEnd, records: st.records, stop: res.stop}, size, len(st.live))
 	if r.OK {
-		if msg := e.checkIndex(res, live); msg != "" {
+		if msg := e.checkIndex(st, touched); msg != "" {
 			r.OK, r.Error = false, msg
 		}
+	}
+	if r.OK {
+		e.verified = st
 	}
 	return r, nil
 }
 
-// checkIndex compara o índice em memória com as chaves vivas do log.
-// Devolve "" se forem consistentes. Chamar com e.mu travado.
-func (e *Engine) checkIndex(res scanResult, live map[uint64]location) string {
-	if res.validEnd != e.end {
-		return fmt.Sprintf("fim do log válido (%d) diverge do fim esperado pelo engine (%d)", res.validEnd, e.end)
+// verifyState é o que um Verify OK deixa para o seguinte: até onde o log já
+// foi conferido, quantos registros válidos há até ali e as chaves vivas
+// segundo o log. Guarda só chave e offset, como o índice, nunca os valores.
+type verifyState struct {
+	end     int64
+	records int
+	live    map[uint64]location
+}
+
+// checkIndex compara o índice em memória com as chaves vivas do log. Com
+// touched == nil compara todas as chaves; senão, só as de touched (Verify
+// incremental). Devolve "" se forem consistentes. Chamar com e.mu travado.
+func (e *Engine) checkIndex(st *verifyState, touched map[uint64]struct{}) string {
+	if st.end != e.end {
+		return fmt.Sprintf("fim do log válido (%d) diverge do fim esperado pelo engine (%d)", st.end, e.end)
 	}
-	if len(live) != len(e.index) {
-		return fmt.Sprintf("índice tem %d chaves, o log tem %d chaves vivas", len(e.index), len(live))
+	if len(st.live) != len(e.index) {
+		return fmt.Sprintf("índice tem %d chaves, o log tem %d chaves vivas", len(e.index), len(st.live))
 	}
-	for k, loc := range e.index {
-		got, ok := live[k]
-		if !ok {
+	check := func(k uint64) string {
+		loc, inIndex := e.index[k]
+		got, inLog := st.live[k]
+		switch {
+		case inIndex && !inLog:
 			return fmt.Sprintf("chave %d está no índice mas não está viva no log", k)
-		}
-		if got != loc {
+		case !inIndex && inLog:
+			return fmt.Sprintf("chave %d está viva no log mas não está no índice", k)
+		case got != loc:
 			return fmt.Sprintf("chave %d: índice aponta para offset %d (%d bytes), log diz offset %d (%d bytes)",
 				k, loc.offset, loc.size, got.offset, got.size)
+		}
+		return ""
+	}
+	if touched == nil {
+		for k := range e.index {
+			if msg := check(k); msg != "" {
+				return msg
+			}
+		}
+		return ""
+	}
+	for k := range touched {
+		if msg := check(k); msg != "" {
+			return msg
 		}
 	}
 	return ""
@@ -113,27 +166,29 @@ func VerifyDir(dir string) (VerifyReport, error) {
 		return VerifyReport{}, err
 	}
 
-	res, live, err := scanLive(f, size)
+	live := make(map[uint64]location)
+	res, err := scanInto(f, fileHeaderSize, size, live, nil)
 	if err != nil {
 		return VerifyReport{}, err
 	}
 	return newReport(res, size, len(live)), nil
 }
 
-// scanLive percorre o log até size e devolve, além do resultado da
-// varredura, a localização de cada chave viva segundo o log (PUT insere,
-// DELETE remove). Só a chave e o offset ficam em memória, nunca os valores.
-func scanLive(f *os.File, size int64) (scanResult, map[uint64]location, error) {
-	live := make(map[uint64]location)
-	res, err := scanLog(f, size, func(h record.Header, valueOff int64) {
+// scanInto percorre o log de start até size aplicando cada registro válido
+// em live (PUT insere, DELETE remove) e, se touched não for nil, anotando as
+// chaves tocadas. Só a chave e o offset ficam em memória, nunca os valores.
+func scanInto(f *os.File, start, size int64, live map[uint64]location, touched map[uint64]struct{}) (scanResult, error) {
+	return scanLog(f, start, size, func(h record.Header, valueOff int64) {
 		switch h.Type {
 		case record.TypePut:
 			live[h.Key] = location{offset: valueOff, size: h.VLen}
 		case record.TypeDelete:
 			delete(live, h.Key)
 		}
+		if touched != nil {
+			touched[h.Key] = struct{}{}
+		}
 	})
-	return res, live, err
 }
 
 // newReport monta o relatório a partir da varredura de um arquivo com

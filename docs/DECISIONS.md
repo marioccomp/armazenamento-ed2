@@ -304,6 +304,16 @@ básica dos arquivos persistentes", tanto no protocolo quanto em
   `e.end`) e ainda confere o índice em memória contra o log: o fim válido é
   `e.end`, o número de chaves vivas é `len(index)` e cada chave do índice
   aponta para o offset e o tamanho do último PUT dela no log.
+- **`Engine.Verify()` é incremental depois da primeira chamada.** A primeira
+  op `verify` de um processo percorre o log inteiro. Um resultado OK guarda
+  até onde o log foi conferido, quantos registros havia e as chaves vivas
+  segundo o log; as chamadas seguintes leem só o trecho escrito desde então
+  (com a mesma checagem de CRC e tamanhos por registro), conferem o
+  cabeçalho, o lixo no fim e a contagem de chaves, e comparam com o índice só
+  as chaves que o trecho novo tocou. Isso vale porque o log é append-only e o
+  engine nunca reescreve bytes já gravados. Qualquer resultado que não seja
+  OK, ou um arquivo menor que o já conferido, descarta esse estado e a
+  chamada seguinte volta a ser completa. O `VerifyDir` é sempre completo.
 - Corrupção vai em `ok = false` + `error`. O `error` de retorno do Go só
   existe para falha de E/S (ou `ErrNotInitialized`/`ErrClosed`).
 - **Somente leitura:** nunca trunca nem escreve. A única ação em `Verify` é o
@@ -313,7 +323,9 @@ básica dos arquivos persistentes", tanto no protocolo quanto em
 
 **Alternativas.** Reaproveitar o `Open` (que trunca o lixo, então não serve
 para verificar); comparar valores além de offsets (exigiria ler todos os
-valores de novo, sem ganho de detecção, já que o CRC cobre o valor).
+valores de novo, sem ganho de detecção, já que o CRC cobre o valor); reler o
+log inteiro em toda op `verify`, que foi a primeira versão: num log de 28 MB,
+626 ops `verify` somavam ~6 s de um workload de ~9 s.
 
 **Consequências / o que não detecta.**
 - Um registro válido apagado inteiro, ou o arquivo truncado exatamente num
@@ -323,5 +335,10 @@ valores de novo, sem ganho de detecção, já que o CRC cobre o valor).
   varredura para no primeiro problema, como a recuperação).
 - Um bit flip que por acaso mantenha o CRC32-C válido (probabilidade ~2⁻³²
   por registro corrompido).
-- O custo é linear no tamanho do log, e `Engine.Verify` segura o lock
-  exclusivo enquanto roda.
+- Depois da primeira op `verify` de um processo, um byte já conferido que
+  mude no disco por fora do engine (bit flip, outro processo) só é visto na
+  próxima verificação completa: a do processo seguinte, ou o `engine verify`.
+- A primeira chamada custa o tamanho do log e as seguintes o tamanho do que
+  foi escrito desde a anterior. O estado guardado duplica o índice em RAM
+  (só chave e offset), e só depois do primeiro `verify`. `Engine.Verify`
+  segura o lock exclusivo enquanto roda.

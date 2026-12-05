@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,5 +258,108 @@ func TestEngineVerifyGarbageAfterEnd(t *testing.T) {
 	got := mustVerify(t, e)
 	if got.OK || got.TailGarbageBytes != 4 {
 		t.Fatalf("Verify deveria apontar 4 bytes de lixo: %+v", got)
+	}
+}
+
+// Verify incremental: depois de cada Verify OK só o trecho novo do log é lido,
+// e o relatório tem que ser igual ao de uma varredura completa (VerifyDir).
+func TestEngineVerifyIncrementalMatchesFull(t *testing.T) {
+	for _, opts := range []Options{{Sync: SyncAlways}, {Sync: SyncBatch, BatchSize: 7}} {
+		t.Run(fmt.Sprint(opts.Sync), func(t *testing.T) {
+			withTestOpts(t, opts)
+			e, dir := openTemp(t)
+			rng := rand.New(rand.NewSource(3))
+			for i := 0; i < 3000; i++ {
+				k := uint64(rng.Intn(50))
+				if rng.Intn(4) == 0 {
+					if _, err := e.Delete(k); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := e.Put(k, bytes.Repeat([]byte{'v'}, rng.Intn(300))); err != nil {
+					t.Fatal(err)
+				}
+				if rng.Intn(40) != 0 {
+					continue
+				}
+				got := mustVerify(t, e)
+				if !got.OK || e.verified == nil || e.verified.end != e.end {
+					t.Fatalf("op %d: Verify = %+v, estado incremental %+v", i, got, e.verified)
+				}
+				if want := mustVerifyDir(t, dir); got != want {
+					t.Fatalf("op %d: Verify incremental = %+v, varredura completa = %+v", i, got, want)
+				}
+				if got.LiveKeys != e.Len() {
+					t.Fatalf("op %d: LiveKeys = %d, Len = %d", i, got.LiveKeys, e.Len())
+				}
+			}
+		})
+	}
+}
+
+// Corrupção num registro gravado depois de um Verify OK é detectada pelo
+// Verify seguinte, que só lê o trecho novo, e continua sendo detectada.
+func TestEngineVerifyIncrementalDetectsNewCorruption(t *testing.T) {
+	e, dir := openTemp(t)
+	if err := e.Put(1, []byte("antes")); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustVerify(t, e); !r.OK {
+		t.Fatalf("Verify inicial: %+v", r)
+	}
+	start := e.end
+	if err := e.Put(2, []byte("depois")); err != nil {
+		t.Fatal(err)
+	}
+	b := readLog(t, dir)
+	b[start+record.HeaderSize] ^= 0x01 // um bit no valor do registro novo
+	writeLog(t, dir, b)
+
+	for i := 0; i < 2; i++ {
+		r := mustVerify(t, e)
+		if r.OK || !strings.Contains(r.Error, record.ErrChecksum.Error()) || r.ValidBytes != start {
+			t.Fatalf("Verify #%d deveria apontar CRC no offset %d: %+v", i+1, start, r)
+		}
+	}
+}
+
+// Divergências do índice e lixo no fim aparecem também depois de um Verify OK.
+func TestEngineVerifyIncrementalDetectsMismatch(t *testing.T) {
+	cases := []struct {
+		name string
+		f    func(t *testing.T, e *Engine, dir string)
+		msg  string
+	}{
+		{"chave tocada com offset errado", func(t *testing.T, e *Engine, _ string) {
+			if err := e.Put(5, []byte("cinco")); err != nil {
+				t.Fatal(err)
+			}
+			l := e.index[5]
+			l.offset++
+			e.index[5] = l
+		}, "chave 5"},
+		{"chave sumiu do índice", func(t *testing.T, e *Engine, _ string) {
+			delete(e.index, 4)
+		}, "índice tem 1 chaves"},
+		{"lixo no fim", func(t *testing.T, e *Engine, dir string) {
+			b := append(readLog(t, dir), 1, 2, 3)
+			writeLog(t, dir, b)
+		}, "3 bytes"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := buildMixedLog(t)
+			e := mustOpen(t, dir)
+			if r := mustVerify(t, e); !r.OK {
+				t.Fatalf("Verify inicial: %+v", r)
+			}
+			tt.f(t, e, dir)
+			r := mustVerify(t, e)
+			if r.OK || !strings.Contains(r.Error, tt.msg) {
+				t.Fatalf("Verify deveria detectar (%q): %+v", tt.msg, r)
+			}
+			if e.verified != nil {
+				t.Fatal("Verify com problema não pode guardar estado incremental")
+			}
+		})
 	}
 }
