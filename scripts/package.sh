@@ -2,8 +2,9 @@
 # scripts/package.sh — monta o zip de entrega no formato do guia da disciplina
 # (docs/guia-submissao-validacao.pdf, resumido em docs/SPEC.md §12.3).
 #
-#   ./scripts/package.sh NUMERO_DO_GRUPO
-#   ./scripts/package.sh 07          # gera ED2_2026_2_grupo-07.zip
+#   ./scripts/package.sh IDENTIFICADOR_DO_GRUPO
+#   ./scripts/package.sh 07                        # gera ED2_2026_2_grupo-07.zip
+#   ./scripts/package.sh mario-matheus-fernando    # sem número: o professor liberou usar os nomes
 #
 # Rodar no Linux/WSL, a partir de um commit limpo. O zip tem, NA RAIZ:
 #   README.md, run.sh, cmd/ + internal/ (código-fonte), tests/, report.pdf
@@ -17,8 +18,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
-	echo "uso: ./scripts/package.sh NUMERO_DO_GRUPO   (ex.: ./scripts/package.sh 07)" >&2
+if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
+	echo "uso: ./scripts/package.sh IDENTIFICADOR   (ex.: 07 ou mario-matheus-fernando; letras, números e -)" >&2
 	exit 2
 fi
 OUT="$ROOT/ED2_2026_2_grupo-$1.zip"

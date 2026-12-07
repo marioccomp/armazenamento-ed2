@@ -4,6 +4,8 @@ Trabalho semestral de Estrutura de Dados II (UFRRJ, 2026.2), *Adaptive Storage E
 Challenge*. Um engine chave-valor persistente: chaves `uint64`, valores string de tamanho
 variável, operações PUT, GET, DELETE e VERIFY recebidas em JSON Lines.
 
+**Repositório:** <https://github.com/marioccomp/armazenamento-ed2>
+
 ## Integrantes
 
 | Integrante | Parte no trabalho |
