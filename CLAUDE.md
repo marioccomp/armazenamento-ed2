@@ -214,5 +214,6 @@ Mantenha esta seção atualizada ao fim de cada sessão de trabalho.
   do zip (`export-ignore` no `.gitattributes`); o `CLAUDE.md` vai no zip
 - [ ] Revisão do README e do relatório por todos (nomes, contribuições, nota de IA) e
   número do grupo para o `scripts/package.sh NN`
-- Obs.: `make check` leva ~2 min no Linux por causa do teste de 200 MiB do storage
+- Obs.: `make check` pula o `TestThroughput` (`-skip`): no WSL os 100 mil fsync do modo `always`
+  passavam do timeout de 10 min do `go test`. Rodar à parte: `go test -run TestThroughput -v ./internal/storage/`
 - Obs.: `go test -race` não roda na máquina Windows do grupo (MinGW 32-bit no PATH); rodar no WSL/Linux.

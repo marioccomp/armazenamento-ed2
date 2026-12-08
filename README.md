@@ -61,12 +61,13 @@ Os dois terminam com `PASS`.
 
 ```bash
 ./tests/run_tests.sh             # 10 casos de ponta a ponta pelo run.sh (ver tests/README.md)
-make check                       # gofmt + go vet + testes unitários (go test ./...)
+make check                       # gofmt + go vet + testes unitários (menos o TestThroughput)
 go test -race ./...              # os mesmos testes com o detector de corridas
 python3 scripts/workloads_relatorio.py   # os dois workloads da seção de resultados do relatório
 ```
 
-`make check` leva cerca de 2 minutos por causa de um teste do storage que grava 200 MiB.
+`make check` pula o `TestThroughput` (100 mil `Put` por modo de sync, que no modo `always` leva
+vários minutos em disco lento ou no WSL). Para rodá-lo: `go test -run TestThroughput -v ./internal/storage/`.
 
 ### Outros comandos do binário
 
